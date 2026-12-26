@@ -12,7 +12,7 @@ from routers.score import score_stored
 import sqlite3
 from datetime import datetime
 from typing import Optional, List
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel
 
 from database import get_db, log_audit, init_db
@@ -69,13 +69,15 @@ def row_to_dict(row) -> dict:
 async def list_cases(
     status: Optional[str] = None,
     risk_band: Optional[str] = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    search: str = Query(default="", max_length=160),
+    has_report: bool = False,
     conn: sqlite3.Connection = Depends(get_db),
     _: CurrentUser = Depends(current_user),
 ):
     """List all cases with optional filters. Used by the Case Queue dashboard."""
-    query = "SELECT * FROM cases"
+    query = " FROM cases"
     params: list = []
     wheres: list[str] = []
 
@@ -88,14 +90,22 @@ async def list_cases(
         wheres.append("risk_band = ?")
         params.append(risk_band)
 
+    if search.strip():
+        wheres.append("""(instr(lower(case_id), lower(?)) > 0 OR
+                         instr(lower(transaction_id), lower(?)) > 0 OR
+                         instr(lower(recommended_action), lower(?)) > 0)""")
+        params.extend([search.strip()] * 3)
+    if has_report:
+        wheres.append("(COALESCE(str_draft, '') != '' OR COALESCE(investigation_report, '') != '')")
+
     if wheres:
         query += " WHERE " + " AND ".join(wheres)
 
-    total = conn.execute(query.replace("SELECT *", "SELECT COUNT(*)", 1), params).fetchone()[0]
-    query += " ORDER BY COALESCE(updated_at, opened_at) DESC, opened_at DESC LIMIT ? OFFSET ?"
+    total = conn.execute("SELECT COUNT(*)" + query, params).fetchone()[0]
+    query += " ORDER BY COALESCE(updated_at, opened_at) DESC, opened_at DESC, case_id DESC LIMIT ? OFFSET ?"
     params.extend([limit, offset])
 
-    rows = conn.execute(query, params).fetchall()
+    rows = conn.execute("SELECT *" + query, params).fetchall()
 
     return {
         "cases": [row_to_dict(r) for r in rows],

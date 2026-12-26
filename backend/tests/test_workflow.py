@@ -145,3 +145,15 @@ def test_candidate_training_keeps_same_step_together_and_preserves_app_model(tmp
     assert result["test_rows"] == 16 and result["train_rows"] == 64
     assert (tmp_path / "candidate" / "model_metadata.json").is_file()
     assert app_state.model is model
+
+
+def test_case_search_and_report_filters_apply_before_pagination(api):
+    headers = login(api)
+    match = ok(api.get("/api/cases/?search=txn-str-01&limit=1", headers=headers))
+    assert match["total"] == 1 and match["cases"][0]["case_id"] == CASE
+    assert not ok(api.get("/api/cases/?search=txn-str-01&offset=1", headers=headers))["cases"]
+    reports = "/api/cases/?search=txn-str-01&has_report=true"
+    assert ok(api.get(reports, headers=headers))["total"] == 0
+    ok(api.post(f"/api/investigate/{CASE}", headers=headers))
+    assert ok(api.get(reports, headers=headers))["total"] == 1
+    assert api.get("/api/cases/?offset=-1", headers=headers).status_code == 422

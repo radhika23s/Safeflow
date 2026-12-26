@@ -47,38 +47,26 @@ function CasesListPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedFilter, setSelectedFilter] = useState<string>("ALL");
 
-  // Try to fetch real cases from backend
+  const [offset, setOffset] = useState(0);
+  const limit = 25;
   const {
     data: apiResponse,
     isLoading,
     isError,
+    refetch,
   } = useQuery({
-    queryKey: ["cases", selectedFilter],
+    queryKey: ["cases", selectedFilter, searchTerm.trim(), offset],
     queryFn: () =>
       listCases({
         risk_band: selectedFilter === "ALL" ? undefined : selectedFilter,
-        limit: 50,
+        limit, offset, search: searchTerm.trim(),
       }),
     retry: 1,
     staleTime: 0,
     refetchOnMount: "always",
   });
 
-  const cases = (apiResponse
-    ? apiResponse.cases.map(backendCaseToUI)
-    : []
-  ).sort(
-    (a, b) => new Date(b.openedAt || 0).getTime() - new Date(a.openedAt || 0).getTime()
-  );
-
-  const filteredCases = cases.filter((item) => {
-    const matchesSearch =
-      item.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.alert.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesFilter = selectedFilter === "ALL" || item.risk.level === selectedFilter;
-    return matchesSearch && matchesFilter;
-  });
+  const filteredCases = apiResponse?.cases.map(backendCaseToUI) ?? [];
 
   return (
     <DashboardLayout title="Cases Directory">
@@ -90,25 +78,27 @@ function CasesListPage() {
               <Briefcase className="size-5" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-foreground">Active Case Workspace</h2>
+              <h2 className="text-lg font-semibold text-foreground">Case directory</h2>
               <p className="text-xs text-muted-foreground">
                 {apiResponse
-                  ? `${apiResponse.total} cases from backend`
+                  ? `${apiResponse.total} matching cases`
                   : isLoading
-                    ? "Connecting to backend..."
+                    ? "Loading cases…"
                     : "Case list unavailable"}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 w-full sm:w-auto">
+          <div className="flex items-center gap-3 w-full sm:w-auto flex-wrap">
             {/* Search */}
             <div className="relative flex-1 sm:w-64">
               <input
                 type="text"
-                placeholder="Search case ID, title..."
+                placeholder="Search case, transfer or action"
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                maxLength={160}
+                aria-label="Search cases"
+                onChange={e => { setSearchTerm(e.target.value); setOffset(0); }}
                 className="w-full rounded-xl border border-border bg-background pl-9 pr-4 py-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-violet/20"
               />
               <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -119,7 +109,7 @@ function CasesListPage() {
               {["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW"].map((level) => (
                 <button
                   key={level}
-                  onClick={() => setSelectedFilter(level)}
+                  onClick={() => { setSelectedFilter(level); setOffset(0); }}
                   className={cn(
                     "rounded-lg px-2.5 py-1 font-medium transition-colors",
                     selectedFilter === level
@@ -138,7 +128,7 @@ function CasesListPage() {
         {isLoading && (
           <div className="flex items-center justify-center gap-2 py-8 text-muted-foreground">
             <Loader2 className="size-4 animate-spin" />
-            <span className="text-sm">Loading cases from backend...</span>
+            <span className="text-sm">Loading cases…</span>
           </div>
         )}
 
@@ -211,7 +201,7 @@ function CasesListPage() {
                     </td>
                   </tr>
                 ))}
-                {filteredCases.length === 0 && !isLoading && (
+                {filteredCases.length === 0 && !isLoading && !isError && (
                   <tr>
                     <td colSpan={6} className="px-6 py-12 text-center text-muted-foreground">
                       No cases found{searchTerm ? ` matching "${searchTerm}"` : ""}.
@@ -223,14 +213,17 @@ function CasesListPage() {
           </div>
         </div>
 
-        {/* Data source indicator */}
         {isError && (
-          <p className="text-center text-xs text-muted-foreground">
-            ⚠ Backend offline — showing demo data. Start the backend with{" "}
-            <code className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-mono">
-              uvicorn main:app --reload
-            </code>
-          </p>
+          <div role="alert" className="flex items-center justify-center gap-2 text-sm">
+            Cases unavailable. <Button variant="outline" onClick={() => refetch()}>Retry</Button>
+          </div>
+        )}
+        {apiResponse && (offset > 0 || apiResponse.total > limit) && (
+          <nav aria-label="Case pages" className="flex items-center justify-end gap-3 text-sm">
+            <Button variant="outline" size="sm" disabled={offset === 0} onClick={() => setOffset(offset - limit)}>Previous</Button>
+            <span>Page {1 + offset / limit}</span>
+            <Button variant="outline" size="sm" disabled={offset + limit >= apiResponse.total} onClick={() => setOffset(offset + limit)}>Next</Button>
+          </nav>
         )}
       </div>
     </DashboardLayout>
