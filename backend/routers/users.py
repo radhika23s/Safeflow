@@ -5,13 +5,12 @@ Role-based user management for administrators and compliance managers.
 Allows administrators to create investigators/managers and manage active status.
 """
 
-import hashlib
 import sqlite3
 import uuid
 from datetime import datetime
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from database import get_db, log_audit
 from auth import CurrentUser, current_user, require_roles
@@ -19,15 +18,14 @@ from auth import CurrentUser, current_user, require_roles
 router = APIRouter(dependencies=[Depends(current_user)])
 
 
-def _hash_pwd(pwd: str) -> str:
-    return hashlib.sha256(("safeflow:" + pwd).encode()).hexdigest()
+from auth import hash_password
 
 
 class CreateUserRequest(BaseModel):
     name: str
     email: str
     role: str
-    password: Optional[str] = "demo-password"
+    password: str = Field(min_length=10, max_length=256)
 
 
 class UpdateUserStatusRequest(BaseModel):
@@ -81,7 +79,7 @@ async def create_user(
         )
 
     user_id = f"usr-{uuid.uuid4().hex[:8]}"
-    pwd_hash = _hash_pwd(body.password or "demo-password")
+    pwd_hash = hash_password(body.password)
     now_iso = datetime.utcnow().isoformat()
     clean_email = body.email.lower().strip()
     clean_role = body.role.lower().strip()

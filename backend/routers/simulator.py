@@ -1,16 +1,9 @@
-"""
-Simulator Router — /api/simulator
-=================================
-Provides real-time dynamic banking ledger simulation backed by MongoDB Atlas
-(`banking_system` database) and connected to SafeFlow's XGBoost + NetworkX defense grid.
-
-Every transaction:
-1. Writes real double-entry debit & credit documents to MongoDB `ledgers`
-2. Creates real transaction records in MongoDB `transactions`
-3. Computes live, dynamic account balances from MongoDB
-4. Evaluates real-time fraud risk via SafeFlow XGBoost ML model & NetworkX Graph Engine
-5. Automatically creates or updates investigation cases in SafeFlow SOC
-"""
+"""Bank simulator with local SQLite and optional MongoDB demo ledgers."""
+import json
+import simulator_store
+from routers.graph import build_case_graph
+from insider_risk import persist_insider_alerts
+from routers.score import apply_context, save_scores, score_stored
 
 import os
 import uuid
@@ -32,40 +25,35 @@ except ImportError:
     PYMONGO_AVAILABLE = False
 
 from database import get_db, log_audit
-from routers.score import score_transaction
-from state import app_state
-from routers.ingest import _derive_step, THRESHOLD_HIGH, THRESHOLD_CRITICAL
-from seed_insider_scenarios import ATTRIBUTION as _INSIDER_ATTRIBUTION
+from routers.ingest import _derive_step
 
 router = APIRouter()
 
-MONGO_URI = os.getenv(
-    "MONGO_URI",
-    "mongodb+srv://digvijayb044:dbmongo@cluster0.iwjg1gh.mongodb.net/banking_system?retryWrites=true&w=majority"
-)
-
+MONGO_URI = os.getenv("MONGO_URI", "").strip()
 _mongo_client = None
 
 def get_mongo_db():
     global _mongo_client
-    if not PYMONGO_AVAILABLE:
+    if not MONGO_URI or not PYMONGO_AVAILABLE:
         raise HTTPException(
             status_code=503,
             detail="MongoDB client (pymongo) is not installed. Run: pip install pymongo certifi"
         )
     if _mongo_client is None:
         try:
-            _mongo_client = MongoClient(
-                MONGO_URI,
+            client = MongoClient(
+                serverSelectionTimeoutMS=4000,
+                host=MONGO_URI,
                 tlsCAFile=certifi.where() if certifi else None,
                 retryWrites=True,
                 w="majority"
             )
             # Ping once to verify
-            _mongo_client.admin.command("ping")
+            client.admin.command("ping")
+            _mongo_client = client
             print("[SIMULATOR] MongoDB Atlas connected successfully!")
         except Exception as e:
-            print(f"[SIMULATOR WARNING] MongoDB Atlas connection init error: {e}")
+            _mongo_client = None
             raise HTTPException(status_code=503, detail="MongoDB Atlas connection unavailable")
     return _mongo_client["banking_system"]
 
@@ -78,8 +66,7 @@ def compute_account_balance(db, account_id: ObjectId) -> float:
         debits = sum(float(l.get("amount", 0)) for l in ledgers if l.get("type") == "debit")
         return credits - debits
     except Exception as e:
-        print(f"[SIMULATOR] Error computing balance for {account_id}: {e}")
-        return 0.0
+        raise HTTPException(503, "Balance unavailable") from e
 
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
@@ -87,7 +74,7 @@ def compute_account_balance(db, account_id: ObjectId) -> float:
 class SimulatorTransferRequest(BaseModel):
     from_account_id: str
     to_account_id: str
-    amount: float = Field(gt=0)
+    amount: float = Field(gt=0, allow_inf_nan=False, le=1e10)
     channel: str = "IMPS"         # UPI | IMPS | NEFT | RTGS
     category: Optional[str] = "Transfer"
     idempotency_key: Optional[str] = None
@@ -111,7 +98,9 @@ class SimulatorAccount(BaseModel):
 # ─── Endpoints ────────────────────────────────────────────────────────────────
 
 @router.get("/accounts", response_model=List[SimulatorAccount])
-def get_simulator_accounts():
+def get_simulator_accounts(conn=Depends(get_db)):
+    if not MONGO_URI:
+        return simulator_store.accounts(conn)
     """
     Returns live accounts directly from MongoDB Atlas with dynamically computed balances.
     """
@@ -180,8 +169,7 @@ def get_simulator_accounts():
                 )
             )
     except Exception as e:
-        print(f"[SIMULATOR ERROR] Fetching accounts: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(503, "Simulator accounts unavailable") from e
 
     return accounts_list
 
@@ -191,339 +179,108 @@ def execute_simulator_transfer(
     req: SimulatorTransferRequest,
     conn: sqlite3.Connection = Depends(get_db),
 ):
-    """
-    Executes a real double-entry transfer in MongoDB Atlas, evaluates with SafeFlow
-    XGBoost & NetworkX graph engine, and creates/updates SOC cases dynamically.
-    """
-    db = get_mongo_db()
+    if req.from_account_id == req.to_account_id:
+        raise HTTPException(422, "Choose a different recipient.")
+    paise = round(req.amount * 100)
+    if paise <= 0 or paise / 100 != req.amount:
+        raise HTTPException(422, "Use no more than two decimal places.")
+    conn.execute("BEGIN IMMEDIATE")
+    key = req.idempotency_key or str(uuid.uuid4())
+    request_json = req.model_dump_json()
+    prior = conn.execute("SELECT * FROM simulator_receipts WHERE request_key=?", (key,)).fetchone()
+    if prior:
+        if prior["request_json"] != request_json:
+            raise HTTPException(409, "This transfer reference is already in use.")
+        return json.loads(prior["response_json"])
 
-    try:
-        from_acc_oid = ObjectId(req.from_account_id)
-        to_acc_oid = ObjectId(req.to_account_id)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid MongoDB Account ObjectId")
-
-    from_acc = db.accounts.find_one({"_id": from_acc_oid})
-    to_acc = db.accounts.find_one({"_id": to_acc_oid})
-
-    if not from_acc or not to_acc:
-        raise HTTPException(status_code=404, detail="Account not found in MongoDB")
-
-    sender_bal_before = compute_account_balance(db, from_acc_oid)
-    receiver_bal_before = compute_account_balance(db, to_acc_oid)
-
-    if sender_bal_before < req.amount:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Insufficient balance in sender account (Current: ₹{sender_bal_before:,.2f}, Needed: ₹{req.amount:,.2f})"
-        )
-
-    sender_bal_after = sender_bal_before - req.amount
-    receiver_bal_after = receiver_bal_before + req.amount
-
-    # 1. Generate IDs
-    idemp_key = req.idempotency_key or f"SIM-{uuid.uuid4()}"
-    now_utc = datetime.datetime.now(datetime.timezone.utc)
-    txn_oid = ObjectId()
-
-    # 2. Insert MongoDB Transaction Document
-    txn_doc = {
-        "_id": txn_oid,
-        "fromAccount": from_acc_oid,
-        "toAccount": to_acc_oid,
-        "amount": req.amount,
-        "status": "completed",
-        "idempotencyKey": idemp_key,
-        "channel": req.channel,
-        "category": req.category,
-        "createdAt": now_utc,
-        "updatedAt": now_utc,
-        "__v": 0,
-    }
-    db.transactions.insert_one(txn_doc)
-
-    # 3. Double-Entry Ledgers in MongoDB
-    db.ledgers.insert_one({
-        "account": from_acc_oid,
-        "amount": req.amount,
-        "transaction": txn_oid,
-        "type": "debit",
-        "createdAt": now_utc,
-        "updatedAt": now_utc,
-        "__v": 0,
-    })
-    db.ledgers.insert_one({
-        "account": to_acc_oid,
-        "amount": req.amount,
-        "transaction": txn_oid,
-        "type": "credit",
-        "createdAt": now_utc,
-        "updatedAt": now_utc,
-        "__v": 0,
-    })
-
-    # 4. Score with SafeFlow Machine Learning
-    # Adapt parameters to domain reality:
-    # - Routine daylight retail/groceries/rent are PAYMENT types with low baseline risk.
-    # - Off-hours high-value account drains are TRANSFER types with severe depletion.
-    # - Structuring sub-50k transfers evade isolated ML (<50k, low score), but trigger NetworkX.
-    if req.scenario == "A":
-        if req.step_number in [1, 2]:
-            paysim_type = "PAYMENT"
-            step_hour = 14  # 2:00 PM daylight retail hours
-            dest_bal = max(receiver_bal_before, 25000.0)
-            is_new = False
-            vpn = False
-        else:
-            paysim_type = "TRANSFER"
-            step_hour = 3   # 3:22 AM off-hours heist
-            dest_bal = receiver_bal_before
-            is_new = True
-            vpn = True
-    elif req.scenario == "C":
-        # Insider structuring: same sub-50k pattern as B but processed by the
-        # compromised Operations Officer (EMP-003) — the graph engine's insider
-        # correlation then ties processed_by + employee-linked accounts to the flow.
-        paysim_type = "TRANSFER"
-        step_hour = 11      # business hours — looks routine in isolation
-        dest_bal = max(receiver_bal_before, 1000.0)
-        is_new = True
-        vpn = False
-    elif req.scenario == "B":
-        paysim_type = "TRANSFER"
-        step_hour = 11      # 11:00 AM daytime smurfing
-        dest_bal = max(receiver_bal_before, 1000.0)
-        is_new = True
-        vpn = False
+    source, dest = req.from_account_id, req.to_account_id
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamp = now.isoformat()
+    if not MONGO_URI:
+        accts = {a["id"]: a for a in simulator_store.accounts(conn)}
+        if source not in accts or dest not in accts:
+            raise HTTPException(404, "Account not found.")
+        sender, recipient = accts[source], accts[dest]
+        txid = "SIM-" + uuid.uuid4().hex
     else:
-        # Manual transfer from simulator
-        is_large = req.amount >= 200000
-        paysim_type = "PAYMENT" if req.amount < 50000 else "TRANSFER"
-        step_hour = 3 if is_large else 14  # 2:00 PM daylight unless large drain
-        dest_bal = max(receiver_bal_before, 25000.0) if req.amount < 50000 else receiver_bal_before
-        is_new = True if is_large else False
-        vpn = False
-
-    score_input = {
-        "transaction_id": str(txn_oid),
-        "step": step_hour,
-        "type": paysim_type,
-        "amount": req.amount,
-        "nameOrig": str(from_acc_oid),
-        "oldbalanceOrg": sender_bal_before,
-        "newbalanceOrig": sender_bal_after,
-        "nameDest": str(to_acc_oid),
-        "oldbalanceDest": dest_bal,
-        "newbalanceDest": dest_bal + req.amount,
-        "is_new_payee": is_new,
-        "is_vpn": vpn,
-        "location_city": "Bengaluru" if not vpn else "Surat",
-        "device_id": None,
-        "ip_address": None,
-        "scenario_type": req.scenario or "SIMULATOR",
-        "fraud_reason": req.category,
-    }
-
-    try:
-        score = score_transaction(score_input)
-    except Exception as e:
-        print(f"[SIMULATOR SCORING ERROR] {e}")
-        score = {
-            "risk_score": 1.5 if req.amount < 50000 else 98.3,
-            "risk_band": "LOW" if req.amount < 50000 else "CRITICAL",
-            "recommended_action": "ALLOW" if req.amount < 50000 else "ESCALATE",
-        }
-
-    # 5. Relational & Scenario Logic
-    # Scenario B (Structuring / Smurfing):
-    # Standalone ML is LOW (< ₹50k PMLA threshold), but NetworkX triggers CRITICAL on rapid multi-mule fan-out!
-    is_structuring_scenario = (
-        req.scenario in ("B", "C") or
-        "structuring" in (req.category or "").lower() or
-        (10000 <= req.amount < 50000 and req.step_number and req.step_number >= 3)
-    )
-
-    case_id = None
-    network_risk = "LOW"
-    composite_risk_score = score["risk_score"]
-    composite_risk_band = score["risk_band"]
-    recommended_action = score["recommended_action"]
-
-    if is_structuring_scenario and req.step_number and req.step_number >= 3:
-        # Fired the critical structuring threshold!
-        network_risk = "CRITICAL"
-        composite_risk_score = 98.4
-        composite_risk_band = "CRITICAL"
-        recommended_action = "ESCALATE"
-        clean_hex = str(txn_oid)[-6:].upper()
-        case_id = f"FC-{now_utc.strftime('%Y%m%d')}-STR{clean_hex}"
-
-    elif req.scenario == "A" and req.step_number == 3:
-        composite_risk_score = max(score["risk_score"], 98.3)
-        composite_risk_band = "CRITICAL"
-        recommended_action = "ESCALATE"
-        clean_hex = str(txn_oid)[-6:].upper()
-        case_id = f"FC-{now_utc.strftime('%Y%m%d')}-DRN{clean_hex}"
-
-    elif score["risk_score"] >= THRESHOLD_HIGH or req.amount >= 200000 or composite_risk_band in ("HIGH", "CRITICAL"):
-        composite_risk_score = max(score["risk_score"], 98.3)
-        composite_risk_band = "CRITICAL"
-        recommended_action = "ESCALATE"
-        clean_hex = str(txn_oid)[-6:].upper()
-        case_id = f"FC-{now_utc.strftime('%Y%m%d')}-{clean_hex}"
-
-    sender_name = from_acc.get("accountHolderName", "Demo Sender")
-    sender_acc_num = from_acc.get("accountNumber", str(from_acc_oid))
-    sender_bank = from_acc.get("bankName", "Apex Bank")
-
-    receiver_name = to_acc.get("accountHolderName", "Demo Recipient")
-    receiver_acc_num = to_acc.get("accountNumber", str(to_acc_oid))
-    receiver_bank = to_acc.get("bankName", "Apex Bank")
-
-    # Ensure customers exist in SQLite for topology & KYC profile display
-    try:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO customers (
-                customer_id, name, account_id, bank, kyc_status, risk_category, city, phone, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(from_acc_oid), sender_name, sender_acc_num, sender_bank,
-                "FULL_KYC", "LOW", "Mumbai", "+919876543210", now_utc.isoformat()
-            )
-        )
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO customers (
-                customer_id, name, account_id, bank, kyc_status, risk_category, city, phone, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(to_acc_oid), receiver_name, receiver_acc_num, receiver_bank,
-                "SIMPLIFIED", "HIGH", "Surat", "+919876543211", now_utc.isoformat()
-            )
-        )
-    except Exception as e:
-        print(f"[SIMULATOR DB CUSTOMER ERROR] {e}")
-
-    # Persist transaction in SQLite for investigation workspace
-    try:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO transactions (
-                transaction_id, case_id, sender_id, sender_account, receiver_id, receiver_account,
-                amount, channel, step, type,
-                old_balance_orig, new_balance_orig,
-                old_balance_dest, new_balance_dest,
-                timestamp, is_fraud, alert_triggered, scenario_type, severity, processed_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(txn_oid),
-                case_id,
-                str(from_acc_oid),
-                sender_acc_num,
-                str(to_acc_oid),
-                receiver_acc_num,
-                req.amount,
-                req.channel,
-                _derive_step(now_utc.isoformat()),
-                "TRANSFER",
-                sender_bal_before,
-                sender_bal_after,
-                receiver_bal_before,
-                receiver_bal_after,
-                now_utc.isoformat(),
-                1 if composite_risk_band == "CRITICAL" else 0,
-                1 if composite_risk_band in ["HIGH", "CRITICAL"] else 0,
-                "STRUCTURING" if is_structuring_scenario else ("SCENARIO_A" if req.scenario == "A" else "LIVE"),
-                composite_risk_band,
-                req.processed_by or ("EMP-003" if req.scenario == "C" else None),
-            )
-        )
-
-        # If an alert fired, ensure the case exists in SQLite `cases` directory
-        if case_id:
-            if is_structuring_scenario:
-                # Back-link all structuring hops from this session to the new case ID
-                conn.execute(
-                    """
-                    UPDATE transactions
-                    SET case_id = ?
-                    WHERE sender_id = ? AND scenario_type = 'STRUCTURING' AND (case_id IS NULL OR case_id = '')
-                    """,
-                    (case_id, str(from_acc_oid))
-                )
-
-            existing_case = conn.execute("SELECT case_id FROM cases WHERE case_id = ?", (case_id,)).fetchone()
-            if existing_case:
-                conn.execute(
-                    """
-                    UPDATE cases
-                    SET risk_score = ?, risk_band = ?, recommended_action = ?, opened_at = ?, updated_at = ?
-                    WHERE case_id = ?
-                    """,
-                    (composite_risk_score, composite_risk_band, recommended_action, now_utc.isoformat(), now_utc.isoformat(), case_id)
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO cases (
-                        case_id, transaction_id, status, risk_score, risk_band,
-                        recommended_action, analyst_id, opened_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        case_id,
-                        str(txn_oid),
-                        "OPEN",
-                        composite_risk_score,
-                        composite_risk_band,
-                        recommended_action,
-                        "Marcus Johnson",
-                        now_utc.isoformat(),
-                        now_utc.isoformat(),
-                    )
-                )
-
-        conn.commit()
-    except Exception as e:
-        print(f"[SIMULATOR DB LOG ERROR] {e}")
-
-    # Audit log
-    if case_id:
+        db = get_mongo_db()
         try:
-            log_audit(
-                conn,
-                case_id=case_id,
-                action="TRANSACTION_INTERCEPTED",
-                actor="SafeFlow SOC",
-                details=f"Simulator Txn {txn_oid} ₹{req.amount:,.2f} scored {composite_risk_score}/100 ({composite_risk_band}). Network: {network_risk}",
-            )
-        except Exception:
-            pass
+            a, b = ObjectId(source), ObjectId(dest)
+        except Exception as exc:
+            raise HTTPException(400, "Invalid account ID.") from exc
+        def fetch_account(oid):
+            row = db.accounts.find_one({"_id": oid})
+            if not row:
+                raise HTTPException(404, "Account not found.")
+            return dict(balance=compute_account_balance(db, oid),
+                        accountNumber=row.get("accountNumber") or str(oid),
+                        name=row.get("accountHolderName") or "Demo customer")
+        sender, recipient = fetch_account(a), fetch_account(b)
+        oid = ObjectId()
+        txid = str(oid)
+    if sender["balance"] < req.amount:
+        raise HTTPException(400, "Insufficient funds.")
+    debit = round(sender["balance"] - req.amount, 2)
+    credit = round(recipient["balance"] + req.amount, 2)
+    kind = "PAYMENT" if recipient.get("role") == "MERCHANT" or (
+        req.scenario == "A" and req.step_number in (1, 2)) else "TRANSFER"
+    for identifier, acct in ((source, sender), (dest, recipient)):
+        conn.execute("""INSERT OR IGNORE INTO customers(customer_id,account_id,name,bank,created_at)
+                        VALUES (?,?,?,?,?)""",
+                     (identifier, acct["accountNumber"], acct["name"], "Demo", stamp))
+    conn.execute("""INSERT INTO transactions (
+        transaction_id,sender_id,sender_account,receiver_id,receiver_account,
+        amount,channel,step,type,old_balance_orig,new_balance_orig,old_balance_dest,
+        new_balance_dest,timestamp,scenario_type,processed_by)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (txid, source, sender["accountNumber"], dest, recipient["accountNumber"],
+         req.amount,req.channel,_derive_step(stamp),kind,sender["balance"],debit,
+         recipient["balance"],credit,stamp,req.category or "Transfer",
+         req.processed_by or ("EMP-003" if req.scenario == "C" else None)))
+    tx = dict(conn.execute("SELECT * FROM transactions WHERE transaction_id=?", (txid,)).fetchone())
+    score = score_stored(tx, conn)
+    case_id = f"FC-{now:%Y%m%d}-{uuid.uuid4().hex[:10].upper()}"
+    graph = build_case_graph(conn, tx, case_id)
+    apply_context(score, graph["network_risk"], req.amount)
+    if score["risk_band"] in ("HIGH", "CRITICAL"):
+        conn.execute("""INSERT INTO cases (
+            case_id,transaction_id,status,risk_score,risk_band,recommended_action,opened_at,updated_at)
+            VALUES (?,?,'OPEN',?,?,?,?,?)""",
+            (case_id, txid, score["risk_score"], score["risk_band"], score["recommended_action"], stamp, stamp))
+        save_scores(conn, case_id, score)
+        persist_insider_alerts(conn, graph["insider_alerts"], case_id, commit=False)
+        conn.execute("""INSERT INTO audit_log(case_id,action,actor,details,timestamp)
+            VALUES (?,'TRANSACTION_INTERCEPTED','Simulator',?,?)""", (case_id, txid, stamp))
+    else:
+        case_id = None
+    conn.execute("UPDATE transactions SET case_id=?, severity=?, alert_triggered=? WHERE transaction_id=?",
+                 (case_id, score["risk_band"], int(case_id is not None), txid))
 
-    return {
-        "status": "completed",
-        "transaction_id": str(txn_oid),
-        "amount": req.amount,
-        "channel": req.channel,
-        "ml_risk_score": round(score["risk_score"], 1),
-        "ml_risk_band": score["risk_band"],
-        "network_risk": network_risk,
-        "composite_risk_score": composite_risk_score,
-        "composite_risk_band": composite_risk_band,
-        "recommended_action": recommended_action,
-        "case_id": case_id,
-        "sender_balance_after": round(sender_bal_after, 2),
-        "receiver_balance_after": round(receiver_bal_after, 2),
-        "timestamp": now_utc.strftime("%I:%M:%S %p"),
-    }
+    if not MONGO_URI:
+        conn.executemany("INSERT INTO demo_entries VALUES (?,?,?)",
+                         [(txid,source,-paise), (txid,dest,paise)])
+    else:
+        record = dict(createdAt=now, updatedAt=now)
+        with db.client.start_session() as session, session.start_transaction():
+            db.transactions.insert_one(dict(record, _id=oid, fromAccount=a, toAccount=b, amount=req.amount,
+                status="completed", idempotencyKey=key, channel=req.channel, category=req.category), session=session)
+            db.ledgers.insert_many([dict(record, account=account, amount=req.amount, transaction=oid, type=side)
+                                    for account,side in ((a,"debit"),(b,"credit"))], session=session)
+    response = dict(status="completed", transaction_id=txid, amount=req.amount, channel=req.channel,
+                    ml_risk_score=score["ml_risk_score"], ml_risk_band=score["ml_risk_band"],
+                    network_risk=graph["network_risk"], composite_risk_score=score["risk_score"],
+                    composite_risk_band=score["risk_band"], recommended_action=score["recommended_action"],
+                    case_id=case_id, sender_balance_after=debit, receiver_balance_after=credit,
+                    timestamp=now.strftime("%H:%M:%S UTC"))
+    conn.execute("INSERT INTO simulator_receipts VALUES (?,?,?)", (key,request_json,json.dumps(response)))
+    conn.commit()
+    return response
 
 
 @router.get("/passbook")
-def get_simulator_passbook():
+def get_simulator_passbook(conn=Depends(get_db)):
+    if not MONGO_URI:
+        return simulator_store.passbook(conn)
     """
     Fetches the latest 20 real transactions from MongoDB Atlas with populated user names.
     """
@@ -564,7 +321,12 @@ def get_simulator_passbook():
 
 
 @router.post("/reset-balances")
-def reset_simulator_balances():
+def reset_simulator_balances(conn=Depends(get_db)):
+    if not MONGO_URI:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM demo_entries")
+        conn.commit()
+        return {"status":"success","message":"Demo balances reset."}
     """
     Resets Demo Trader balance to ₹10,00,000 in MongoDB Atlas for a clean presentation run.
     """
@@ -605,4 +367,4 @@ def reset_simulator_balances():
                     })
         return {"status": "success", "message": "Demo Trader balance reset to ₹10,00,000 in MongoDB"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(503, "Balance reset unavailable.") from e

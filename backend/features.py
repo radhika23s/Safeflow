@@ -49,52 +49,42 @@ def training_thresholds(df: pd.DataFrame) -> dict[str, float]:
     }
 
 
-def compute_account_graph_metrics(
-    sender_account: Optional[str] = None,
-    receiver_account: Optional[str] = None,
-    conn: Optional[sqlite3.Connection] = None,
-) -> dict[str, int]:
-    """
-    Computes (orig_txn_count, dest_txn_count, orig_counterparty_degree, dest_counterparty_degree).
-    Shared identically between scoreAgent and contextAgent to prevent divergent logic.
-    """
-    orig_txn_count = 1
-    orig_counterparty_degree = 1
-    dest_txn_count = 1
-    dest_counterparty_degree = 1
+def account_history(conn, sender, receiver, timestamp, transaction_id=""):
+    """Counts include the current payment, never a later payment."""
+    result = {}
+    for prefix, side, peer, account, counterparty in (
+        ("orig", "sender_account", "receiver_account", sender, receiver),
+        ("dest", "receiver_account", "sender_account", receiver, sender),
+    ):
+        count = degree = 1
+        if account and account != "UNKNOWN" and conn is not None:
+            row = conn.execute(f"""
+                SELECT COUNT(*), COUNT(DISTINCT {peer}), MAX({peer} = ?)
+                FROM transactions WHERE {side} = ? AND transaction_id != ?
+                AND (julianday(timestamp) < julianday(?) OR
+                     (julianday(timestamp) = julianday(?) AND transaction_id < ?))
+            """, (counterparty, account, transaction_id, timestamp, timestamp, transaction_id)).fetchone()
+            count = row[0] + 1
+            degree = row[1] + (0 if row[2] else 1)
+        result[prefix + "_txn_count"] = count
+        result[prefix + "_counterparty_degree"] = max(degree, 1)
+    return result
 
-    if conn is not None:
-        try:
-            if sender_account and sender_account != "UNKNOWN":
-                row = conn.execute(
-                    """SELECT COUNT(*), COUNT(DISTINCT receiver_account)
-                       FROM transactions
-                       WHERE sender_account = ? OR sender_id = ?""",
-                    (sender_account, sender_account),
-                ).fetchone()
-                if row and row[0] is not None and row[0] > 0:
-                    orig_txn_count = int(row[0]) + 1
-                    orig_counterparty_degree = max(1, int(row[1]))
 
-            if receiver_account and receiver_account != "UNKNOWN":
-                row = conn.execute(
-                    """SELECT COUNT(*), COUNT(DISTINCT sender_account)
-                       FROM transactions
-                       WHERE receiver_account = ? OR receiver_id = ?""",
-                    (receiver_account, receiver_account),
-                ).fetchone()
-                if row and row[0] is not None and row[0] > 0:
-                    dest_txn_count = int(row[0]) + 1
-                    dest_counterparty_degree = max(1, int(row[1]))
-        except Exception:
-            pass  # Fallback to safe defaults (1)
-
-    return {
-        "orig_txn_count": max(1, orig_txn_count),
-        "dest_txn_count": max(1, dest_txn_count),
-        "orig_counterparty_degree": max(1, orig_counterparty_degree),
-        "dest_counterparty_degree": max(1, dest_counterparty_degree),
-    }
+def add_running_history(fe):
+    ordered = fe.assign(_position=np.arange(len(fe)))
+    sort_by = ["step"]
+    if "timestamp" in fe:
+        ordered["_time"] = pd.to_datetime(fe["timestamp"], utc=True, format="mixed")
+        sort_by = ["_time"]
+    if "transaction_id" in fe:
+        sort_by.append("transaction_id")
+    ordered = ordered.sort_values(sort_by + ["_position"])
+    for key, peer, prefix in (("nameOrig", "nameDest", "orig"), ("nameDest", "nameOrig", "dest")):
+        first = (~ordered.duplicated([key, peer])).astype(int)
+        ordered[prefix + "_txn_count"] = ordered.groupby(key).cumcount() + 1
+        ordered[prefix + "_counterparty_degree"] = first.groupby(ordered[key]).cumsum()
+    return ordered.sort_values("_position")
 
 
 def engineer_features(
@@ -148,27 +138,22 @@ def engineer_features(
     missing_graph_cols = [c for c in graph_cols if c not in fe]
 
     if missing_graph_cols:
-        # If running on a multi-row dataset (e.g., PaySim batch) with nameOrig/nameDest:
         if len(fe) > 1 and "nameOrig" in fe and "nameDest" in fe:
-            fe["orig_txn_count"] = fe.groupby("nameOrig")["step"].transform("count")
-            fe["dest_txn_count"] = fe.groupby("nameDest")["step"].transform("count")
-            fe["orig_counterparty_degree"] = fe.groupby("nameOrig")["nameDest"].transform("nunique")
-            fe["dest_counterparty_degree"] = fe.groupby("nameDest")["nameOrig"].transform("nunique")
-        else:
-            # Single transaction scoring: look up from DB or use account parameters
-            sender = fe["nameOrig"].iloc[0] if "nameOrig" in fe else (fe["sender_account"].iloc[0] if "sender_account" in fe else None)
-            receiver = fe["nameDest"].iloc[0] if "nameDest" in fe else (fe["receiver_account"].iloc[0] if "receiver_account" in fe else None)
-
-            metrics = compute_account_graph_metrics(sender, receiver, conn=conn)
+            fe = add_running_history(fe)
+        elif len(fe):
+            record = fe.iloc[0]
+            metrics = account_history(conn, record.get("nameOrig", record.get("sender_account")),
+                                      record.get("nameDest", record.get("receiver_account")),
+                                      record.get("timestamp"), record.get("transaction_id", ""))
             for c in graph_cols:
                 if c not in fe:
                     fe[c] = metrics[c]
 
     for c in graph_cols:
-        fe[c] = fe[c].fillna(1).astype(int)
+        fe[c] = fe[c].fillna(1).astype(int) if c in fe else 1
 
     # One-hot encoded transaction rails
-    type_series = fe["type"] if "type" in fe else pd.Series(["TRANSFER"] * len(fe))
+    type_series = fe["type"] if "type" in fe else pd.Series("TRANSFER", index=fe.index)
     for t in SUPPORTED_TYPES:
         fe[f"type_{t}"] = (type_series == t).astype(int)
 

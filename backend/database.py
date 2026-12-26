@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime
 
 
-_raw_db = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./horizon.db").replace("sqlite+aiosqlite:///./", "")
+_raw_db = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./horizon.db").replace("sqlite+aiosqlite:///", "").replace("sqlite:///", "")
 if os.path.isabs(_raw_db):
     DB_PATH = _raw_db
 else:
@@ -30,6 +30,8 @@ def init_db():
     conn.execute("PRAGMA foreign_keys=ON")
 
     c = conn.cursor()
+    from simulator_store import init_store
+    init_store(c)
 
     # ── Customers ─────────────────────────────────────────────────────────────
     c.execute("""
@@ -214,12 +216,21 @@ def init_db():
         )
     """)
 
-    # Seed default users if empty
-    import hashlib
-    def _hash_pwd(pwd: str) -> str:
-        return hashlib.sha256(("safeflow:" + pwd).encode()).hexdigest()
-
-    default_pwd_hash = _hash_pwd("demo-password")
+    c.execute("""CREATE TABLE IF NOT EXISTS ledger_receipts (
+        request_key TEXT PRIMARY KEY, transaction_id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS case_scoring (
+        case_id TEXT PRIMARY KEY REFERENCES cases(case_id) ON DELETE CASCADE,
+        payload TEXT NOT NULL
+    )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS case_requests (
+        case_id TEXT PRIMARY KEY REFERENCES cases(case_id) ON DELETE CASCADE,
+        maker_id TEXT NOT NULL, maker_name TEXT NOT NULL, notes TEXT NOT NULL,
+        requested_at TEXT NOT NULL
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS tx_sender_time ON transactions(sender_account,timestamp)")
+    c.execute("CREATE INDEX IF NOT EXISTS tx_receiver_time ON transactions(receiver_account,timestamp)")
+    from auth import hash_password
+    default_pwd_hash = None
     now_iso = datetime.utcnow().isoformat()
 
     default_users = [
@@ -231,6 +242,9 @@ def init_db():
     ]
 
     for u in default_users:
+        if c.execute("SELECT 1 FROM users WHERE id=?", (u[0],)).fetchone():
+            continue
+        u = (*u[:3], hash_password(os.getenv("DEMO_PASSWORD") or "demo-password"), *u[4:])
         c.execute("""
             INSERT OR IGNORE INTO users (id, name, email, password_hash, role, status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -285,7 +299,7 @@ def init_db():
         if case_count == 0:
             conn.close()
             from seed_graph_clusters import seed
-            seed()
+            seed(DB_PATH)
             print(f"[OK] Fresh database detected: auto-seeded baseline clusters.")
             conn = sqlite3.connect(DB_PATH)
             # Re-run insider seed (idempotent) so processed_by attribution applies

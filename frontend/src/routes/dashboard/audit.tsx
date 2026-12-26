@@ -9,13 +9,6 @@ export const Route = createFileRoute("/dashboard/audit")({
   component: AuditPage,
 });
 
-const mockAuditEvents = [
-  { id: "AUD-9081", action: "Case Decision Submitted", user: "Marcus Johnson (Investigator)", target: "Case FC-2026-00421", time: "10 mins ago" },
-  { id: "AUD-9079", action: "Manager Sign-Off Approved", user: "Sarah Chen (Manager)", target: "Case FC-2026-00418", time: "42 mins ago" },
-  { id: "AUD-9072", action: "User Role Modified", user: "Alex Chen (Admin)", target: "David Rodriguez -> Manager", time: "2 hours ago" },
-  { id: "AUD-9065", action: "Risk Model Threshold Updated", user: "Alex Chen (Admin)", target: "Medium Risk Threshold 40 -> 45", time: "5 hours ago" },
-];
-
 function AuditPage() {
   const { data: apiLogs, isLoading, isError } = useQuery({
     queryKey: ["auditLog"],
@@ -32,7 +25,7 @@ function AuditPage() {
         target: log.case_id,
         time: new Date(log.timestamp).toLocaleString(),
       }))
-    : mockAuditEvents;
+    : [];
 
   return (
     <DashboardLayout title="System Audit Logs & Trail">
@@ -43,13 +36,13 @@ function AuditPage() {
               <History className="size-5" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-foreground">Immutable Audit Trail</h2>
+              <h2 className="text-lg font-semibold text-foreground">Audit trail</h2>
               <p className="text-xs text-muted-foreground">
                 {apiLogs
-                  ? `${apiLogs.length} events logged in database`
+                  ? `${apiLogs.length} recent events`
                   : isLoading
                     ? "Connecting to backend..."
-                    : "Showing demo audit trail"}
+                    : "No audit events available"}
               </p>
             </div>
           </div>
@@ -93,7 +86,7 @@ function AuditPage() {
 
         {isError && (
           <p className="text-center text-xs text-muted-foreground">
-            ⚠ Backend offline — displaying local demo data
+            Unable to load audit events.
           </p>
         )}
       </div>

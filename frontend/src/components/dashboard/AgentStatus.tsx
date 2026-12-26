@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import { ArrowRight, CheckCircle2, Circle, Eye, LoaderCircle, ShieldAlert, ChevronRight, Activity } from "lucide-react";
 import { agents as defaultAgents } from "@/data/mock-investigation";
 import type { Agent } from "@/types/investigation";
@@ -17,13 +16,7 @@ export interface InvestigationAgentProgress {
 
 const pipelineAgentIds = ["score", "context", "reason", "decision", "validator"];
 
-const defaultProgress: Record<string, InvestigationAgentProgress> = {
-  score: { status: "Completed", activity: "XGBoost scoring + SHAP attribution evaluated", progress: 100, findingCount: 3 },
-  context: { status: "Completed", activity: "Multi-hop graph topology & mule detection", progress: 100, findingCount: 4 },
-  reason: { status: "Completed", activity: "Gemini regulatory synthesis with circular grounding", progress: 100, findingCount: 2 },
-  decision: { status: "Completed", activity: "Action recommendation & maker-checker calibration", progress: 100, findingCount: 1 },
-  validator: { status: "Completed", activity: "Citation verification & decision consistency check", progress: 100, findingCount: 2 },
-};
+const defaultProgress: Record<string, InvestigationAgentProgress> = {};
 
 const pipelineAgents = defaultAgents.filter((agent) => pipelineAgentIds.includes(agent.id));
 
@@ -62,16 +55,7 @@ export function AgentStatus({
   onViewInvestigation,
   className,
 }: AgentStatusProps) {
-  const navigate = useNavigate();
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
-
-  const handleViewInvestigation = () => {
-    if (onViewInvestigation) {
-      onViewInvestigation();
-    } else {
-      navigate({ to: "/dashboard/cases/$caseId", params: { caseId: "FC-2026-00421" } });
-    }
-  };
 
   return (
     <section
@@ -87,10 +71,10 @@ export function AgentStatus({
             Case workflow support
           </h2>
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={handleViewInvestigation} className="h-8 text-xs gap-1.5">
+        {onViewInvestigation && <Button type="button" variant="outline" size="sm" onClick={onViewInvestigation} className="h-8 text-xs gap-1.5">
           <Eye className="size-3.5" aria-hidden="true" />
           Review case log
-        </Button>
+        </Button>}
       </div>
 
       <div className="mt-4 divide-y divide-border/70 rounded-lg border border-border/80 bg-background/50 overflow-hidden">
@@ -102,7 +86,6 @@ export function AgentStatus({
             findingCount: 0,
           };
           const serviceName = serviceNameMap[agent.id] || agent.name;
-          const progress = details.progress ?? (details.status === "Completed" ? 100 : 0);
           const isExpanded = selectedAgentId === agent.id;
 
           return (
@@ -125,19 +108,6 @@ export function AgentStatus({
                 </div>
 
                 <div className="flex items-center gap-4 flex-shrink-0">
-                  <div className="hidden sm:flex items-center gap-2">
-                    <div className="w-20 h-1.5 rounded-full bg-muted overflow-hidden">
-                      <div
-                        className={cn(
-                          "h-full rounded-full transition-all duration-500",
-                          details.status === "Completed" ? "bg-teal" : details.status === "Running" ? "bg-violet" : "bg-muted-foreground",
-                        )}
-                        style={{ width: `${progress}%` }}
-                      />
-                    </div>
-                    <span className="font-mono text-[11px] text-muted-foreground w-8 text-right">{progress}%</span>
-                  </div>
-
                   <span
                     className={cn(
                       "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold",
@@ -160,7 +130,7 @@ export function AgentStatus({
                   </div>
                   <div className="flex items-center justify-between text-muted-foreground">
                     <span>Findings registered</span>
-                    <span className="font-mono font-bold text-foreground">{details.findingCount || 0} signals</span>
+                    <span className="font-mono font-bold text-foreground">{details.findingCount == null ? "—" : details.findingCount}</span>
                   </div>
                   <div className="flex items-center justify-between text-muted-foreground">
                     <span>Execution layer</span>

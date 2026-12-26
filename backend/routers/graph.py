@@ -22,6 +22,8 @@ from typing import Any
 from datetime import datetime, timedelta
 
 import networkx as nx
+from itertools import islice
+from transfer_windows import rapid_payments
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -46,36 +48,33 @@ class AnalyzeRequest(BaseModel):
 # Pattern detection on an existing graph
 # ---------------------------------------------------------------------------
 
-def _detect_patterns(G: nx.DiGraph, primary_sender: str, primary_receiver: str) -> tuple[list[dict[str, Any]], str, str]:
+def _detect_patterns(G: nx.DiGraph, primary_sender: str, primary_receiver: str, transactions=None) -> tuple[list[dict[str, Any]], str, str]:
     """
-    Detect STRUCTURING (smurfing below PMLA thresholds), FAN_OUT (mule dispersion),
+    Detect STRUCTURING (rapid smaller transfers), FAN_OUT (mule dispersion),
     FAN_IN (aggregation), CIRCULAR (wash-trading cycles), and LAYERED_MULE patterns.
     Returns (patterns, network_risk_band, network_risk_summary).
     """
     patterns: list[dict[str, Any]] = []
 
-    # 1. STRUCTURING / SMURFING (Rapid sub-₹50,000 transfers under PMLA reporting ceiling)
-    for node in G.nodes:
-        out_edges = G.out_edges(node, data=True)
-        sub_50k_transfers = [
-            d for _, _, d in out_edges
-            if d.get("amount") and 10000 <= float(d.get("amount", 0)) < 50000
-        ]
-        if len(sub_50k_transfers) >= 3:
-            total_structured = sum(float(d.get("amount", 0)) for d in sub_50k_transfers)
-            destinations = len(set(v for _, v, _ in out_edges))
-            patterns.append({
-                "type": "STRUCTURING",
-                "severity": "CRITICAL",
-                "node": node,
-                "count": len(sub_50k_transfers),
-                "total_amount": round(total_structured, 2),
-                "description": (
-                    f"Structuring/Smurfing pattern: Account {node} executed {len(sub_50k_transfers)} "
-                    f"transfers under the ₹50,000 PMLA statutory threshold (Total: ₹{total_structured:,.2f}) "
-                    f"to {destinations} destination accounts to evade automated AML triggers."
-                ),
-            })
+    # Preserve repeated payments to one recipient even on a simple topology graph.
+    by_sender = {}
+    if transactions is None:
+        transactions = (dict(d, sender_account=u, receiver_account=v)
+                        for u, v, d in G.edges(data=True))
+    for tx in transactions:
+        by_sender.setdefault(tx.get("sender_account") or tx.get("sender_id"), []).append(tx)
+    for node, transfers in by_sender.items():
+        burst = rapid_payments(transfers)
+        if not burst:
+            continue
+        total = sum(float(row["amount"]) for row in burst)
+        destinations = len({row.get("receiver_account") or row.get("receiver_id") for row in burst})
+        patterns.append({
+            "type": "STRUCTURING", "severity": "CRITICAL", "node": node,
+            "count": len(burst), "total_amount": round(total, 2),
+            "description": (f"{len(burst)} payments from {node} to {destinations} recipient(s) "
+                            f"within 10 minutes, totalling ₹{total:,.2f}."),
+        })
 
     # 2. FAN_OUT: Mule dispersion (out_degree >= 3)
     for node in G.nodes:
@@ -87,7 +86,7 @@ def _detect_patterns(G: nx.DiGraph, primary_sender: str, primary_receiver: str) 
                 "node": node,
                 "degree": out_deg,
                 "description": (
-                    f"Mule fan-out dispersion: Account {node} split and disbursed funds across "
+                    f"Fan-out: Account {node} split and disbursed funds across "
                     f"{out_deg} separate counterparty accounts."
                 ),
             })
@@ -109,8 +108,8 @@ def _detect_patterns(G: nx.DiGraph, primary_sender: str, primary_receiver: str) 
 
     # 4. CIRCULAR: Fund cycling (simple cycles >= 2 nodes)
     try:
-        cycles = list(nx.simple_cycles(G))
-        for cycle in cycles[:3]:
+        cycles = islice(nx.simple_cycles(G), 3)
+        for cycle in cycles:
             if len(cycle) >= 2:
                 patterns.append({
                     "type": "CIRCULAR",
@@ -147,12 +146,12 @@ def _detect_patterns(G: nx.DiGraph, primary_sender: str, primary_receiver: str) 
         if has_circular:
             summary = "Circular wash-routing cycle detected across accounts."
         elif has_structuring:
-            summary = "PMLA sub-threshold structuring syndicate with multi-destination dispersion."
+            summary = "Rapid payment splitting detected within 10 minutes."
         else:
             summary = "Critical multi-node syndicate structure identified."
     elif has_high or has_mule_layering:
         network_risk = "HIGH"
-        summary = "Coordinated mule dispersion/aggregation detected across cluster."
+        summary = "Multiple payments converge or split across linked accounts."
     elif G.number_of_nodes() > 2:
         network_risk = "MEDIUM"
         summary = "Multi-hop counterparty network detected; elevated relational connection."
@@ -359,7 +358,11 @@ async def get_transaction_graph(
             "network_risk_summary": "No transaction records found.",
         }
 
-    txn_dict = dict(txn)
+    return build_case_graph(conn, dict(txn), case["case_id"], depth, save_alerts=True)
+
+
+def build_case_graph(conn, txn_dict, case_id, depth=2, *, save_alerts=False):
+    clean_id = case_id
     primary_sender = txn_dict.get("sender_account") or txn_dict.get("sender_id", "UNKNOWN")
     primary_receiver = txn_dict.get("receiver_account") or txn_dict.get("receiver_id", "UNKNOWN")
 
@@ -382,7 +385,7 @@ async def get_transaction_graph(
         hop_rows = conn.execute(
             f"""SELECT * FROM transactions
                WHERE sender_account IN ({placeholders}) OR receiver_account IN ({placeholders})
-               ORDER BY timestamp ASC LIMIT 40""",
+               ORDER BY timestamp DESC, transaction_id DESC LIMIT 100""",
             query_params,
         ).fetchall()
 
@@ -465,19 +468,20 @@ async def get_transaction_graph(
     assign_visibility_tiers(G, primary_sender, primary_receiver)
 
     # ── Pattern Detection & Composite Risk ────────────────────────────────────
-    patterns, network_risk, network_summary = _detect_patterns(G, primary_sender, primary_receiver)
+    patterns, network_risk, network_summary = _detect_patterns(G, primary_sender, primary_receiver, collected_txns.values())
 
     # ── Insider-Risk Correlation (employee × money-flow) ──────────────────────
     insider_alerts = detect_insider_patterns(
         conn, collected_txns, G, primary_sender, primary_receiver, patterns=patterns
     )
     if insider_alerts:
-        persist_insider_alerts(conn, insider_alerts, case_id=clean_id)
+        if save_alerts and depth == 2:
+            persist_insider_alerts(conn, insider_alerts, case_id=clean_id, only_new=True)
         # Merge persisted lifecycle status (survives upsert) into the response.
         persisted_status = {
             r["alert_id"]: r["status"]
             for r in conn.execute(
-                "SELECT alert_id, status FROM insider_alerts"
+                "SELECT alert_id, status FROM insider_alerts WHERE case_id=?", (clean_id,)
             ).fetchall()
         }
         for a in insider_alerts:
@@ -491,7 +495,7 @@ async def get_transaction_graph(
             )
 
     # ── Employee × Transaction Activity Timeline ──────────────────────────────
-    case_accounts = {primary_sender, primary_receiver}
+    case_accounts = set(G.nodes)
     timeline = build_case_timeline(conn, collected_txns, case_accounts)
 
     # ── Asset Recovery & Freeze Priority Matrix ───────────────────────────────

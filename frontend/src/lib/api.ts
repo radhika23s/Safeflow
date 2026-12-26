@@ -70,7 +70,25 @@ async function apiFetch<T>(
 
 // ── Types matching backend response shapes ───────────────────────────────────
 
+export interface ReviewRequest {
+  case_id: string;
+  risk_score: number;
+  risk_band: string;
+  maker_name: string;
+  notes: string;
+  requested_at: string;
+}
+
+export function pendingReviews(): Promise<{cases: ReviewRequest[]}> {
+  return apiFetch("/api/cases/reviews/pending");
+}
+
 export interface BackendCase {
+  pending_review?: Pick<ReviewRequest,"maker_name" | "notes" | "requested_at"> | null;
+  top_factors?: Array<{feature: string; shap_value: number}>;
+  rule_adjustments?: string[];
+  reasoning_source?: string;
+
   case_id: string;
   transaction_id: string;
   status: string;
@@ -284,7 +302,7 @@ export function listCases(params?: {
   if (params?.limit) qs.set("limit", String(params.limit));
   if (params?.offset) qs.set("offset", String(params.offset));
   const query = qs.toString();
-  return apiFetch(`/api/cases${query ? `?${query}` : ""}`);
+  return apiFetch(`/api/cases/${query ? `?${query}` : ""}`);
 }
 
 /** Get single case by ID (includes transaction + customer data) */
