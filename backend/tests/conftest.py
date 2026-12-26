@@ -14,36 +14,52 @@ import pytest
 # Ensure backend root is on sys.path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-# Override DATABASE_URL before any app imports
-_TEST_DB_FD = None
-_TEST_DB_PATH = None
+# Set a private path before importing any router during collection.
+_sandbox = tempfile.TemporaryDirectory(prefix="safeflow-tests-")
+os.environ.update(
+    DATABASE_URL=os.path.join(_sandbox.name, "template.sqlite"),
+    AUTH_SECRET="test-only-secret", DEMO_PASSWORD="demo-password",
+    GEMINI_API_KEY="", MONGO_URI="",
+)
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _isolate_test_db():
-    """Create a temporary test database for the entire test session."""
-    global _TEST_DB_FD, _TEST_DB_PATH
-    _TEST_DB_FD, _TEST_DB_PATH = tempfile.mkstemp(suffix=".db", prefix="horizon_test_")
-    os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH}"
-    os.environ["AUTH_SECRET"] = "test-secret-for-pytest-only"
-    os.environ["DEMO_PASSWORD"] = "test-password"
-    yield
-    os.close(_TEST_DB_FD)
-    os.unlink(_TEST_DB_PATH)
+@pytest.fixture(scope="session")
+def template():
+    import database
+    from main import app
+    path = os.path.join(_sandbox.name, "fixture.sqlite")
+    old = database.DB_PATH
+    try:
+        database.DB_PATH = path
+        database.init_db()
+    finally:
+        database.DB_PATH = old
+    return path
 
 
-@pytest.fixture()
-def test_db():
-    """Provide a fresh database connection with tables created, rolled back after each test."""
-    conn = sqlite3.connect(_TEST_DB_PATH, check_same_thread=False)
+@pytest.fixture
+def test_db(tmp_path, template, monkeypatch):
+    import database
+    path = str(tmp_path / "case.sqlite")
+    monkeypatch.setattr(database, "DB_PATH", path)
+    conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    src = sqlite3.connect(template)
+    src.backup(conn)
+    src.close()
     conn.execute("PRAGMA foreign_keys=ON")
     try:
         yield conn
     finally:
-        conn.rollback()
         conn.close()
+
+
+@pytest.fixture
+def api(seed_transactions, seed_fanout_transactions):
+    from main import app
+    from fastapi.testclient import TestClient
+    with TestClient(app) as client:
+        yield client
 
 
 @pytest.fixture()
@@ -63,10 +79,10 @@ def seed_transactions(test_db):
             """INSERT OR IGNORE INTO transactions
             (transaction_id, sender_id, sender_account, receiver_id, receiver_account,
              amount, channel, step, type, old_balance_orig, new_balance_orig,
-             old_balance_dest, new_balance_dest, timestamp, severity, type,
+             old_balance_dest, new_balance_dest, timestamp, severity,
              scenario_type, fraud_reason)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            txn,
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            txn[:15] + txn[16:],
         )
 
     # Seed a customer
@@ -101,10 +117,10 @@ def seed_fanout_transactions(test_db):
             """INSERT OR IGNORE INTO transactions
             (transaction_id, sender_id, sender_account, receiver_id, receiver_account,
              amount, channel, step, type, old_balance_orig, new_balance_orig,
-             old_balance_dest, new_balance_dest, timestamp, severity, type,
+             old_balance_dest, new_balance_dest, timestamp, severity,
              scenario_type, fraud_reason)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            txn,
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            txn[:15] + txn[16:],
         )
         transactions.append(txn)
     test_db.commit()

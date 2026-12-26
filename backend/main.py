@@ -10,7 +10,7 @@ import pickle
 import json
 from dotenv import load_dotenv
 
-load_dotenv(override=True)
+load_dotenv()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,13 +44,14 @@ if os.path.exists(META_PATH):
 
 # FastAPI App
 app = FastAPI(
-    title="Horizon - Financial Crime Investigation API",
-    description="Autonomous multi-agent financial crime investigation system. AI recommends, human decides.",
+    title="SafeFlow - Financial Crime Investigation API",
+    description="Transaction and employee activity review.",
     version="2.0.0",
 )
 
 # CORS — explicitly allow all local frontend ports
 cors_origins = [
+    "https://ledger-sigma-gules.vercel.app",
     "http://localhost:8080",
     "http://127.0.0.1:8080",
     "http://localhost:5173",
@@ -66,8 +67,7 @@ for origin in _cors_raw.split(","):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    # Vercel previews + any local dev port (vite auto-increments to 8081, 8082... on collisions)
-    allow_origin_regex=r"^(https:\/\/.*\.vercel\.app|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$",
+    allow_origin_regex=r"^http://(localhost|127[.]0[.]0[.]1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -95,7 +95,7 @@ app.include_router(insider.router, prefix="/api/insider", tags=["Insider Risk"])
 @app.get("/")
 def root():
     return {
-        "service": "Horizon Investigation API",
+        "service": "SafeFlow Investigation API",
         "status": "online",
         "model_loaded": app_state.model is not None,
         "insider_risk_enabled": True,

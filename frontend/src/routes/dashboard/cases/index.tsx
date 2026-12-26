@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Briefcase, Search, ArrowUpRight, Loader2 } from "lucide-react";
 import { DashboardLayout } from "@/components/dashboard/DashboardLayout";
 import { Button } from "@/components/ui/button";
-import { demoCase } from "@/data/mock-investigation";
+
 import { cn } from "@/lib/utils";
 import { listCases, type BackendCase } from "@/lib/api";
 
@@ -37,34 +37,11 @@ function backendCaseToUI(bc: BackendCase) {
     title: bc.transaction_id,
     alert: bc.recommended_action,
     openedAt: bc.opened_at,
-    risk: { score: bc.risk_score, level: riskLevel, value: bc.risk_score != null ? Math.round(bc.risk_score * 10) / 10 : 50, max: 100 },
+    risk: { score: bc.risk_score, level: riskLevel, value: bc.risk_score != null ? Math.round(bc.risk_score * 10) / 10 : null, max: 100 },
     recommendation: toRecommendation(bc.recommended_action),
     status: bc.status,
   };
 }
-
-/** Fallback mock cases (shown when backend is unavailable) */
-const mockCases = [
-  { ...demoCase, title: "Unusual transaction velocity" },
-  {
-    ...demoCase,
-    id: "FC-2026-00422",
-    title: "Cross-Border Structuring Alert",
-    alert: "Unusual destination country & rapid transfer",
-    openedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-    risk: { score: 72, level: "HIGH" as const, value: 72, max: 100, factors: demoCase.risk.factors },
-    recommendation: "VERIFY" as const,
-  },
-  {
-    ...demoCase,
-    id: "FC-2026-00420",
-    title: "Automated ATM Velocity Spike",
-    alert: "Large cash withdrawal flagged across multiple locations",
-    openedAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
-    risk: { score: 58, level: "MEDIUM" as const, value: 58, max: 100, factors: demoCase.risk.factors },
-    recommendation: "VERIFY" as const,
-  },
-];
 
 function CasesListPage() {
   const [searchTerm, setSearchTerm] = useState("");
@@ -87,10 +64,9 @@ function CasesListPage() {
     refetchOnMount: "always",
   });
 
-  // Use backend data if available, fallback to mock (sorted newest first)
   const cases = (apiResponse
     ? apiResponse.cases.map(backendCaseToUI)
-    : mockCases
+    : []
   ).sort(
     (a, b) => new Date(b.openedAt || 0).getTime() - new Date(a.openedAt || 0).getTime()
   );
@@ -120,7 +96,7 @@ function CasesListPage() {
                   ? `${apiResponse.total} cases from backend`
                   : isLoading
                     ? "Connecting to backend..."
-                    : "Showing demo data (backend offline)"}
+                    : "Case list unavailable"}
               </p>
             </div>
           </div>
@@ -214,7 +190,7 @@ function CasesListPage() {
                         >
                           {caseItem.risk.level}
                         </span>
-                        <span className="text-xs text-muted-foreground">{caseItem.risk.value}/100</span>
+                        <span className="text-xs text-muted-foreground">{caseItem.risk.value == null ? "Unscored" : `${caseItem.risk.value}/100`}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">

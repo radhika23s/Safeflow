@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import networkx as nx
+from transfer_windows import event_time, rapid_payments
 
 
 # ---------------------------------------------------------------------------
@@ -53,15 +54,17 @@ def _fetch_employee_links(conn: sqlite3.Connection) -> dict[str, list[dict[str, 
     return links
 
 
-def _fetch_activity(conn: sqlite3.Connection, days: int = 30) -> list[dict[str, Any]]:
-    """Fetch employee activity events from the lookback window (default 30 days)."""
-    since = (datetime.now() - timedelta(days=days)).isoformat()
+def _fetch_activity(conn, transactions, days=30):
+    timestamps = [event_time(t.get("timestamp")) for t in transactions.values()]
+    anchor = max((t for t in timestamps if t is not None), default=None)
+    if anchor is None:
+        return []
     rows = conn.execute("""
         SELECT employee_id, action, entity_ref, details, timestamp
         FROM employee_activity_log
-        WHERE timestamp >= ?
-        ORDER BY timestamp ASC
-    """, (since,)).fetchall()
+        WHERE julianday(timestamp) BETWEEN julianday(?) AND julianday(?)
+        ORDER BY julianday(timestamp)
+    """, ((anchor - timedelta(days=days)).isoformat(), anchor.isoformat())).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -121,7 +124,7 @@ def detect_insider_patterns(
     """
     insider_alerts: list[dict[str, Any]] = []
     links = _fetch_employee_links(conn)
-    activity = _fetch_activity(conn)
+    activity = _fetch_activity(conn, collected_txns)
 
     if not links:
         return insider_alerts
@@ -211,7 +214,8 @@ def detect_insider_patterns(
             )
 
     for emp_id, txns in per_employee_sub_threshold.items():
-        if len(txns) < 3:
+        txns = rapid_payments(txns)
+        if not txns:
             continue
         emp_rows = conn.execute(
             "SELECT name, designation, branch_city, access_rights FROM employees WHERE employee_id = ?",
@@ -238,17 +242,15 @@ def detect_insider_patterns(
                     ))
         # Limit-override activity within the case window
         for ev in activity:
-            if ev["employee_id"] == emp_id and ev.get("action") == "TXN_OVERRIDE":
+            if ev["employee_id"] == emp_id and ev.get("action") == "TXN_OVERRIDE" and ev.get("entity_ref") in collected_txns:
                 evidence.append(_evidence(
                     "activity_event", ev.get("entity_ref") or ev["action"],
                     f"Access-log evidence: {ev.get('details', '')} (at {ev['timestamp']})"
                 ))
         explanation = (
             f"Employee {emp_rows['name']} ({emp_rows['designation']}, "
-            f"{emp_rows['branch_city']}) personally processed {len(txns)} transfers below "
-            f"the ₹50,000 PMLA reporting threshold totalling ₹{total:,.2f}. Sub-threshold "
-            f"splitting processed by the same insider is consistent with employee-assisted "
-            f"structuring: the insider is positioned to keep each leg under review limits."
+            f"{emp_rows['branch_city']}) processed {len(txns)} payments within 10 minutes "
+            f"totalling ₹{total:,.2f}. Check the payment purpose and any overrides."
         )
         insider_alerts.append({
             "alert_id": f"INS-{emp_id}-STRUCT",
@@ -314,7 +316,7 @@ def detect_insider_patterns(
         if emp_id not in involved_employees:
             continue
 
-        is_override = ev.get("action") == "TXN_OVERRIDE"
+        is_override = ev.get("action") == "TXN_OVERRIDE" and ev.get("entity_ref") in collected_txns
         is_after, hhmm = _is_after_hours(ev.get("timestamp"))
         is_offshift = is_after and "outside assigned shift" in (ev.get("details") or "")
 
@@ -332,7 +334,7 @@ def detect_insider_patterns(
         if is_override:
             mismatch_reason = (
                 f"Applied a transaction override on {ref} while {involved_employees[emp_id]} "
-                f"— override outside documented entitlements."
+                f"— check the authorization record."
             )
             sev = "HIGH"
         else:
@@ -377,11 +379,19 @@ def persist_insider_alerts(
     conn: sqlite3.Connection,
     alerts: list[dict[str, Any]],
     case_id: str | None = None,
+    *, only_new=False, commit=True,
 ) -> int:
     """Upsert insider alerts into insider_alerts with full evidence payload."""
     now = datetime.utcnow().isoformat()
     count = 0
     for a in alerts:
+        if case_id:
+            base = a["alert_id"]
+            owner = conn.execute("SELECT case_id FROM insider_alerts WHERE alert_id=?", (base,)).fetchone()
+            if owner and owner[0] != case_id:
+                a["alert_id"] = f"{base}--{case_id}"
+            if only_new and conn.execute("SELECT 1 FROM insider_alerts WHERE alert_id=?", (a["alert_id"],)).fetchone():
+                continue
         conn.execute("""
             INSERT INTO insider_alerts (
                 alert_id, employee_id, case_id, pattern_type, severity,
@@ -398,7 +408,8 @@ def persist_insider_alerts(
             "OPEN", now,
         ))
         count += 1
-    conn.commit()
+    if commit:
+        conn.commit()
     return count
 
 
@@ -430,7 +441,7 @@ def build_case_timeline(
                 ),
             })
 
-    for ev in _fetch_activity(conn, days=30):
+    for ev in _fetch_activity(conn, collected_txns):
         if ev.get("entity_ref") in case_accounts or ev.get("entity_ref") in collected_txns:
             emp_rows = conn.execute(
                 "SELECT name, designation FROM employees WHERE employee_id = ?",

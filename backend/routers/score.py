@@ -8,6 +8,9 @@ and investigation) MUST go through the functions here to ensure consistency.
 """
 
 import math
+import json
+from datetime import datetime, timezone
+from database import get_db
 import shap
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,7 +19,7 @@ from typing import Optional
 
 
 from auth import current_user, CurrentUser
-from features import FEATURE_COLS, TYPE_MAP, engineer_features
+from features import FEATURE_COLS, TYPE_MAP, engineer_features, account_history
 from state import app_state
 from counterfactual import generate_counterfactual
 
@@ -36,6 +39,7 @@ SEVERITY_OVERRIDES = {
 class TransactionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     transaction_id:   str = Field(min_length=1, max_length=128)
+    timestamp:        Optional[datetime] = None
     step:             int = Field(default=1, ge=0)
     type:             str = "TRANSFER"
     amount:           float = Field(ge=0, allow_inf_nan=False)
@@ -56,6 +60,8 @@ class TransactionInput(BaseModel):
 
 class ScoreResponse(BaseModel):
     transaction_id: str
+    ml_risk_score: float
+    ml_risk_band: str
     risk_score: float
     risk_band: str
     model_probability: float
@@ -103,7 +109,7 @@ def _apply_severity_override(proba: float, severity: str | None) -> tuple[float,
 
 
 def _band_from_proba(proba: float) -> str:
-    """Map probability to risk band based on empirical PaySim validation distribution."""
+    """Map model probability to the app’s review bands."""
     if proba < 0.20:
         return "LOW"
     elif proba < 0.50:
@@ -118,7 +124,7 @@ def _action_from_band(band: str) -> str:
     return {"LOW": "ALLOW", "MEDIUM": "MONITOR", "HIGH": "FLAG", "CRITICAL": "BLOCK"}.get(band, "MONITOR")
 
 
-def score_transaction(transaction: dict) -> dict:
+def score_transaction(transaction: dict, conn=None) -> dict:
     """
     scoreAgent: Run fraud risk scoring on a single transaction.
     Returns risk score 0-100 with SHAP feature attribution.
@@ -132,7 +138,13 @@ def score_transaction(transaction: dict) -> dict:
     model = app_state.model
     metadata = app_state.metadata or {}
 
-    txn = _validate_transaction_input(transaction)
+    txn = _validate_transaction_input(transaction.copy())
+    if conn is not None:
+        txn.update(account_history(
+            conn, txn.get("nameOrig"), txn.get("nameDest"),
+            txn.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+            txn.get("transaction_id", ""),
+        ))
 
     try:
         X = _engineer(txn)
@@ -172,17 +184,11 @@ def score_transaction(transaction: dict) -> dict:
         for k, v in top_factors
     ]
 
-    # 5. Counterfactual explanation (what-if analysis from SHAP drivers)
-    counterfactual = generate_counterfactual(
-        transaction=txn,
-        shap_dict=shap_dict,
-        risk_band=band,
-        current_score=round(proba * 100, 1),
-        model=model,
-        metadata=metadata,
-    )
+    counterfactual = generate_counterfactual(X, model, model_probability, _band_from_proba)
 
     return {
+        "ml_risk_score": round(model_probability * 100, 1),
+        "ml_risk_band": _band_from_proba(model_probability),
         "risk_score": round(proba * 100, 1),
         "model_probability": round(model_probability, 4),
         "risk_band": band,
@@ -195,11 +201,52 @@ def score_transaction(transaction: dict) -> dict:
     }
 
 
-# ── Endpoint ────────────────────────────────────────────────────────────────
+def score_stored(txn, conn):
+    row = dict(txn)
+    return score_transaction({
+        **row,
+        "nameOrig": row.get("sender_account") or row.get("sender_id"),
+        "nameDest": row.get("receiver_account") or row.get("receiver_id"),
+        "step": row.get("step") or 0, "type": row.get("type") or "TRANSFER",
+        # A prior case label or a simulator outcome is never a prediction input.
+        "severity": None,
+    }, conn)
+
+
+def apply_context(result, network, amount):
+    """Use explicit review rules. Never overwrite the model output."""
+    scores = [(75.0, "High-value payment")] if amount >= 200000 else []
+    if network in ("HIGH", "CRITICAL"):
+        scores.append((90.0 if network == "CRITICAL" else 75.0, f"{network} network"))
+    for floor, reason in scores:
+        if result["risk_score"] < floor:
+            result["risk_score"] = floor
+            result["rule_adjustments"].append(f"{reason} · minimum priority {floor:g}")
+    result["risk_band"] = _band_from_proba(result["risk_score"] / 100)
+    result["recommended_action"] = ("ESCALATE" if result["risk_band"] in ("CRITICAL", "HIGH")
+                                    else _action_from_band(result["risk_band"]))
+    return result
+
+
+def save_scores(conn, case_id, result):
+    keys = ("ml_risk_score", "ml_risk_band", "model_probability", "rule_adjustments",
+            "top_factors", "shap_values", "counterfactual", "reasoning_source")
+    payload = {k: result[k] for k in keys if k in result}
+    conn.execute("""INSERT INTO case_scoring(case_id, payload) VALUES (?,?)
+                    ON CONFLICT(case_id) DO UPDATE SET payload=excluded.payload""",
+                 (case_id, json.dumps(payload)))
+
 
 @router.post("/analyze", response_model=ScoreResponse)
-async def analyze_transaction(txn: TransactionInput, _: CurrentUser = Depends(current_user)):
-    result = score_transaction(txn.model_dump())
+def analyze_transaction(txn: TransactionInput, _: CurrentUser = Depends(current_user), conn=Depends(get_db)):
+    record = txn.model_dump(mode="json")
+    stored = conn.execute("SELECT * FROM transactions WHERE transaction_id=?", (txn.transaction_id,)).fetchone()
+    if stored:
+        for field, column in (("nameOrig","sender_account"), ("nameDest","receiver_account"),
+                              ("timestamp","timestamp"), ("step","step"), ("type","type")):
+            if field not in txn.model_fields_set:
+                record[field] = stored[column]
+    result = score_transaction(record, conn)
     return ScoreResponse(
         transaction_id=txn.transaction_id,
         model_version="paysim-14feat-v1.0",

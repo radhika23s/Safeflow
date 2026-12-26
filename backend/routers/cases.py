@@ -7,6 +7,8 @@ and closed when an analyst makes a decision.
 """
 
 import uuid
+import json
+from routers.score import score_stored
 import sqlite3
 from datetime import datetime
 from typing import Optional, List
@@ -16,7 +18,6 @@ from pydantic import BaseModel
 from database import get_db, log_audit, init_db
 from auth import CurrentUser, current_user, require_roles, require_permissions, has_permission
 from regulatory import REGULATORY_CLAUSES, extract_cited_clauses
-from counterfactual import generate_counterfactual
 from state import app_state
 
 router = APIRouter(dependencies=[Depends(current_user)])
@@ -45,6 +46,7 @@ class CaseDecision(BaseModel):
 # matrix defined in auth.py (single source of truth).
 _DECISION_PERMISSION = {
     "APPROVE_BLOCK": "case.decide_block",
+    "RETURN": "case.decide_block",
     "APPROVE_FLAG": "case.decide_flag",
     "DISMISS": "case.decide_dismiss",
     "ESCALATE": "case.decide_escalate",
@@ -89,11 +91,11 @@ async def list_cases(
     if wheres:
         query += " WHERE " + " AND ".join(wheres)
 
+    total = conn.execute(query.replace("SELECT *", "SELECT COUNT(*)", 1), params).fetchone()[0]
     query += " ORDER BY COALESCE(updated_at, opened_at) DESC, opened_at DESC LIMIT ? OFFSET ?"
     params.extend([limit, offset])
 
     rows = conn.execute(query, params).fetchall()
-    total = conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
 
     return {
         "cases": [row_to_dict(r) for r in rows],
@@ -170,6 +172,17 @@ async def case_stats(
     }
 
 
+@router.get("/reviews/pending")
+def pending_reviews(conn=Depends(get_db), user=Depends(require_roles("manager"))):
+    rows = conn.execute("""
+        SELECT c.case_id, c.risk_score, c.risk_band, c.recommended_action,
+               r.maker_name, r.notes, r.requested_at
+        FROM case_requests r JOIN cases c USING (case_id)
+        WHERE c.status='ESCALATED' ORDER BY r.requested_at
+    """).fetchall()
+    return {"cases": [dict(row) for row in rows]}
+
+
 @router.get("/{case_id}")
 async def get_case(
     case_id: str,
@@ -213,35 +226,18 @@ async def get_case(
     full_text = f"{case_dict.get('investigation_report') or ''} {case_dict.get('str_draft') or ''}"
     case_dict["cited_clauses"] = extract_cited_clauses(full_text)
 
-    if txn:
-        try:
-            structuring_patterns = []
-            if "STR" in case_id or txn["scenario_type"] == "STRUCTURING":
-                structuring_patterns = [{"type": "STRUCTURING", "description": "PMLA sub-threshold structuring"}]
-            elif "CIRC" in case_id:
-                structuring_patterns = [{"type": "CIRCULAR_FLOW", "description": "Circular fund routing"}]
-
-            cf = generate_counterfactual(
-                transaction=dict(txn),
-                shap_dict={},
-                risk_band=case_dict.get("risk_band", "HIGH"),
-                current_score=float(case_dict.get("risk_score", 75)),
-                model=app_state.model,
-                metadata=app_state.metadata,
-                network_risk="CRITICAL" if case_dict.get("risk_band") == "CRITICAL" else None,
-                patterns=structuring_patterns,
-            )
-            case_dict["counterfactual"] = cf
-        except Exception as e:
-            print(f"[CASE COUNTERFACTUAL ERROR] {e}")
-
-    if "STR" in case_id:
-        case_dict["ml_risk_score"] = 5.1
-        case_dict["ml_risk_band"] = "LOW"
-    else:
-        case_dict["ml_risk_score"] = case_dict.get("risk_score")
-        case_dict["ml_risk_band"] = case_dict.get("risk_band")
-
+    snapshot = conn.execute("SELECT payload FROM case_scoring WHERE case_id=?", (case["case_id"],)).fetchone()
+    case_dict.update(ml_risk_score=None, ml_risk_band=None, model_probability=None,
+                     top_factors=[], rule_adjustments=[])
+    if snapshot:
+        case_dict.update(json.loads(snapshot["payload"]))
+    elif txn and app_state.model is not None:
+        score = score_stored(txn, conn)
+        for key in ("ml_risk_score", "ml_risk_band", "model_probability", "top_factors", "counterfactual"):
+            case_dict[key] = score[key]
+    pending = conn.execute("SELECT maker_name, notes, requested_at FROM case_requests WHERE case_id=?",
+                           (case["case_id"],)).fetchone()
+    case_dict["pending_review"] = row_to_dict(pending)
     return case_dict
 
 
@@ -295,6 +291,7 @@ async def submit_decision(
         raise HTTPException(403, detail)
 
     clean_id = case_id.strip().replace(" ", "-")
+    conn.execute("BEGIN IMMEDIATE")
     case = conn.execute(
         "SELECT * FROM cases WHERE case_id = ? OR case_id = ?", (case_id, clean_id)
     ).fetchone()
@@ -304,7 +301,26 @@ async def submit_decision(
     actual_case_id = dict(case)["case_id"]
 
     now = datetime.utcnow().isoformat()
+    request = conn.execute("SELECT * FROM case_requests WHERE case_id=?", (actual_case_id,)).fetchone()
+    if case["status"] == "CLOSED":
+        raise HTTPException(409, "This case is closed.")
+    if decision == "ESCALATE":
+        if user.role != "investigator":
+            raise HTTPException(403, "An investigator must submit the request.")
+        if request:
+            raise HTTPException(409, "Already awaiting manager review.")
+        conn.execute("INSERT INTO case_requests VALUES (?,?,?,?,?)",
+                     (actual_case_id, user.user_id, user.name, body.notes or "", now))
+    elif decision in {"APPROVE_BLOCK", "RETURN"}:
+        if not request or case["status"] != "ESCALATED":
+            raise HTTPException(409, "No pending investigator request.")
+        if request["maker_id"] == user.user_id:
+            raise HTTPException(403, "A different reviewer is required.")
+        conn.execute("DELETE FROM case_requests WHERE case_id=?", (actual_case_id,))
+    elif request:
+        raise HTTPException(409, "The manager must approve or return this request.")
     status = {
+        "RETURN": "OPEN",
         "APPROVE_BLOCK": "CLOSED",
         "APPROVE_FLAG": "MONITORING",
         "DISMISS": "CLOSED",
@@ -322,8 +338,6 @@ async def submit_decision(
             actual_case_id,
         ),
     )
-    conn.commit()
-
     log_audit(conn, actual_case_id, "ANALYST_DECISION",
               actor=user.email,
               details=f"decision={decision}, role={user.role}, notes={body.notes}")
@@ -346,6 +360,7 @@ async def update_case(
 ):
     """Update case fields (report, STR draft, status). Uses `is not None` to allow clearing fields."""
     clean_id = case_id.strip().replace(" ", "-")
+    conn.execute("BEGIN IMMEDIATE")
     case = conn.execute(
         "SELECT * FROM cases WHERE case_id = ? OR case_id = ?", (case_id, clean_id)
     ).fetchone()
@@ -360,6 +375,10 @@ async def update_case(
     if body.status is not None:
         if body.status not in _VALID_STATUSES:
             raise HTTPException(422, f"Invalid status. Must be one of: {sorted(_VALID_STATUSES)}")
+        if body.status == "ESCALATED" or conn.execute(
+            "SELECT 1 FROM case_requests WHERE case_id=?", (actual_case_id,)
+        ).fetchone():
+            raise HTTPException(409, "Use the case decision workflow.")
         updates.append("status = ?")
         params.append(body.status)
     if body.investigation_report is not None:

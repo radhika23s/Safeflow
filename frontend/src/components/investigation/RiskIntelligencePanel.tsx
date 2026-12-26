@@ -25,13 +25,13 @@ export function RiskIntelligencePanel({
   mlRiskValue?: number | undefined;
   mlRiskLevel?: string | undefined;
 }) {
-  const maxContribution = Math.max(...risk.factors.map((factor) => factor.contribution));
+  const maxContribution = Math.max(0.001, ...risk.factors.map((factor) => Math.abs(factor.contribution)));
   const majorFactors = risk.factors.slice(0, 4);
 
-  const displayMlValue = mlRiskValue != null ? mlRiskValue : risk.value;
-  const displayMlLevel = (mlRiskLevel || risk.level).toUpperCase() as keyof typeof levelStyle;
+  const displayMlValue = mlRiskValue ?? "—";
+  const displayMlLevel = (mlRiskLevel || "Unavailable").toUpperCase() as keyof typeof levelStyle;
 
-  const netRiskLevel = (networkRisk || "LOW").toUpperCase();
+  const netRiskLevel = (networkRisk || "Unavailable").toUpperCase();
   const netStyle =
     netRiskLevel === "CRITICAL"
       ? "text-risk-high bg-risk-high/15 border-risk-high/40"
@@ -93,38 +93,24 @@ export function RiskIntelligencePanel({
         </div>
       </div>
 
-      <div className="mt-6">
-        <h3 className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground font-mono">
-          Key Factors
-        </h3>
-        <div className="mt-3 space-y-2.5">
-          {majorFactors.map((factor) => (
-            <div key={factor.label} className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
-              <span className="text-xs text-foreground truncate">{factor.label}</span>
-              <span className="font-mono text-[11px] font-semibold text-risk-high tabular-nums shrink-0">+{factor.contribution}</span>
-            </div>
-          ))}
+      {majorFactors.length > 0 && (
+        <div className="mt-6">
+          <h3 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Model drivers · SHAP</h3>
+          <ul className="mt-4 space-y-3">
+            {majorFactors.map(factor => (
+              <li key={factor.label}>
+                <div className="flex justify-between gap-3 text-xs">
+                  <span>{factor.label}</span>
+                  <span className="font-mono">{factor.contribution>0?"+":""}{factor.contribution}</span>
+                </div>
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div className={cn("h-full rounded-full", factor.contribution>0?"bg-violet":"bg-teal")} style={{width:`${Math.abs(factor.contribution)/maxContribution*100}%`}} />
+                </div>
+              </li>
+            ))}
+          </ul>
         </div>
-      </div>
-
-      <div className="mt-6 border-t border-border pt-5">
-        <h3 className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground font-mono">
-          Contribution profile
-        </h3>
-        <ul className="mt-4 space-y-3">
-          {risk.factors.map((factor) => (
-            <li key={factor.label}>
-              <div className="flex justify-between gap-3 text-xs">
-                <span className="text-foreground">{factor.label}</span>
-                <span className="font-mono text-muted-foreground">+{factor.contribution}</span>
-              </div>
-              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
-                <div className="h-full rounded-full bg-violet" style={{ width: `${(factor.contribution / maxContribution) * 100}%` }} />
-              </div>
-            </li>
-          ))}
-        </ul>
-      </div>
+      )}
 
       {/* Phase 4: SHAP Counterfactual Explanation */}
       {counterfactual && (

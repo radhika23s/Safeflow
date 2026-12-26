@@ -71,88 +71,26 @@ interface TelemetryLog {
   caseId?: string;
 }
 
-// Fallback initial accounts while MongoDB Atlas is fetching
-const FALLBACK_ACCOUNTS: AccountProfile[] = [
-  {
-    id: "6a99e7dcd9f10beb4fed8fe9",
-    name: "Vikram Malhotra (Demo Trader)",
-    role: "VICTIM",
-    balance: 1000000.0,
-    accountNumber: "HDFC-4FED8FE9",
-    bankName: "HDFC Bank · Indiranagar",
-    tag: "Victim Origin",
-  },
-  {
-    id: "6a99e883d9f10beb4fed8feb",
-    name: "Mule Alpha (Layer 1 Intermediary)",
-    role: "MULE_INTERMEDIARY",
-    balance: 490000.0,
-    accountNumber: "Kotak-4FED8FEB",
-    bankName: "Kotak Mahindra · Bandra",
-    tag: "Conduit Mule",
-  },
-  {
-    id: "6a99ef6a71a15794d7caf87b",
-    name: "Mule Beta (Layer 1 Intermediary)",
-    role: "MULE_INTERMEDIARY",
-    balance: 0.0,
-    accountNumber: "State-D7CAF87B",
-    bankName: "State Bank of India · Pune",
-    tag: "Conduit Mule",
-  },
-  {
-    id: "6a1c5a96cf42cac6215b6ef1",
-    name: "Mule Gamma (Layer 2 Cashout)",
-    role: "MULE_CASHOUT",
-    balance: 7500.0,
-    accountNumber: "Axis-215B6EF1",
-    bankName: "Axis Bank · Kolkata",
-    tag: "Cashout Mule",
-  },
-  {
-    id: "6a1f1c32dd1e9bcd5927496a",
-    name: "Apex Clearing Pool (Merchant)",
-    role: "MERCHANT",
-    balance: 245000.0,
-    accountNumber: "Apex-5927496A",
-    bankName: "Apex National Bank",
-    tag: "Routine Retail",
-  },
-];
-
 function BankSimulatorPage() {
-  const [accounts, setAccounts] = useState<AccountProfile[]>(FALLBACK_ACCOUNTS);
-  const [activeSenderId, setActiveSenderId] = useState<string>("6a99e7dcd9f10beb4fed8fe9");
-  const [selectedRecipientId, setSelectedRecipientId] = useState<string>("6a99e883d9f10beb4fed8feb");
+  const [accounts, setAccounts] = useState<AccountProfile[]>([]);
+  const [activeSenderId, setActiveSenderId] = useState<string>("");
+  const [selectedRecipientId, setSelectedRecipientId] = useState<string>("");
   const [amountInput, setAmountInput] = useState<string>("34500");
   const [channelInput, setChannelInput] = useState<"UPI" | "IMPS" | "NEFT">("IMPS");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [activeScenario, setActiveScenario] = useState<"A" | "B" | null>(null);
-  const [isMongoConnected, setIsMongoConnected] = useState<boolean>(true);
-  const [showPitchNotes, setShowPitchNotes] = useState<boolean>(true);
+  const [loading, setLoading] = useState(true);
+  const [connected, setConnected] = useState(false);
 
   // Scenario step execution tracking
   const [scenarioAStep, setScenarioAStep] = useState<number>(0); // 0 = idle, 1, 2, 3 completed
   const [scenarioBStep, setScenarioBStep] = useState<number>(0); // 0 = idle, 1, 2, 3, 4 completed
-  const [scenarioACaseId, setScenarioACaseId] = useState<string>("FC-20260815-8E916E");
-  const [scenarioBCaseId, setScenarioBCaseId] = useState<string>("FC-20260904-STR01");
+  const [scenarioACaseId, setScenarioACaseId] = useState<string>("");
+  const [scenarioBCaseId, setScenarioBCaseId] = useState<string>("");
 
   const [passbook, setPassbook] = useState<PassbookEntry[]>([]);
 
-  const [logs, setLogs] = useState<TelemetryLog[]>([
-    {
-      id: "log-1",
-      time: "--:--:--",
-      text: "[SYSTEM ONLINE] Apex Core Banking Simulator v4.3 initialized.",
-      level: "info",
-    },
-    {
-      id: "log-2",
-      time: "--:--:--",
-      text: "[DATABASE] Synchronizing with MongoDB Atlas double-entry ledger cluster...",
-      level: "info",
-    },
-  ]);
+  const [logs, setLogs] = useState<TelemetryLog[]>([]);
 
   const terminalEndRef = useRef<HTMLDivElement>(null);
 
@@ -182,30 +120,26 @@ function BankSimulatorPage() {
     ]);
   }, []);
 
-  // Fetch live accounts from MongoDB Atlas
   const fetchLiveAccounts = useCallback(async () => {
+    setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/api/simulator/accounts`);
-      if (res.ok) {
-        const data: AccountProfile[] = await res.json();
-        if (data && data.length > 0) {
-          setAccounts(data);
-          setIsMongoConnected(true);
-          // Ensure sender is the victim account
-          const victim = data.find((a) => a.role === "VICTIM") || data[0];
-          if (victim) setActiveSenderId(victim.id);
-          const mule = data.find((a) => a.role === "MULE_INTERMEDIARY" && a.id !== victim?.id) || data[1];
-          if (mule) setSelectedRecipientId(mule.id);
-        }
-      } else {
-        setIsMongoConnected(false);
-      }
+      if (!res.ok) throw new Error();
+      const data: AccountProfile[] = await res.json();
+      if (data.length < 2) throw new Error();
+      const sender = data.find(a => a.role === "VICTIM") ?? data[0]!;
+      const recipient = data.find(a => a.id !== sender.id)!;
+      setAccounts(data);
+      setActiveSenderId(sender.id);
+      setSelectedRecipientId(recipient.id);
+      setConnected(true);
     } catch {
-      setIsMongoConnected(false);
+      setConnected(false);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
-  // Fetch live passbook from MongoDB Atlas
   const fetchLivePassbook = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE}/api/simulator/passbook`);
@@ -224,13 +158,11 @@ function BankSimulatorPage() {
   useEffect(() => {
     fetchLiveAccounts();
     fetchLivePassbook();
-    addLog("[CONNECTED] Real-time bridge active to SafeFlow SOC & MongoDB Atlas", "success");
-  }, [fetchLiveAccounts, fetchLivePassbook, addLog]);
+  }, [fetchLiveAccounts, fetchLivePassbook]);
 
   const activeSender = accounts.find((a) => a.id === activeSenderId) || accounts[0]!;
   const selectedRecipient = accounts.find((a) => a.id === selectedRecipientId) || accounts[1]!;
 
-  // Central transfer function calling real MongoDB Atlas backend
   const executeTransfer = async (
     senderId: string,
     recipientId: string,
@@ -257,6 +189,7 @@ function BankSimulatorPage() {
 
     try {
       const payload = {
+        idempotency_key: crypto.randomUUID(),
         from_account_id: senderId,
         to_account_id: recipientId,
         amount: amt,
@@ -280,7 +213,7 @@ function BankSimulatorPage() {
 
       const data = await res.json();
 
-      // 1. Update balances in React state with real MongoDB numbers
+      // Apply the committed ledger balances.
       setAccounts((prev) =>
         prev.map((acc) => {
           if (acc.id === senderId) return { ...acc, balance: data.sender_balance_after };
@@ -340,7 +273,7 @@ function BankSimulatorPage() {
     if (res) {
       if (res.composite_risk_band === "CRITICAL" || res.composite_risk_band === "HIGH") {
         addLog(
-          `🚨 [CRITICAL ALERT] SafeFlow ML Flagged Txn! Risk: ${res.composite_risk_score}/100 · Case #${res.case_id}`,
+          `Case opened · Priority ${res.composite_risk_score}/100 · Case #${res.case_id}`,
           "critical",
           `/dashboard/cases/${res.case_id}`,
           "Open Case in SafeFlow SOC",
@@ -348,7 +281,7 @@ function BankSimulatorPage() {
         );
       } else {
         addLog(
-          `✓ [SETTLED] SafeFlow Scored: ${res.composite_risk_score}/100 (${res.composite_risk_band}) · MongoDB Ledger Settled`,
+          `✓ [SETTLED] SafeFlow Scored: ${res.composite_risk_score}/100 (${res.composite_risk_band})`,
           "success"
         );
       }
@@ -358,171 +291,77 @@ function BankSimulatorPage() {
   };
 
   // ───────────────────────────────────────────────────────────────────────────
-  // SCENARIO A: 99% Account Drain Heist (Step-by-Step Interactive Mode)
-  // ───────────────────────────────────────────────────────────────────────────
-
-  const executeScenarioAStep = async (step: 1 | 2 | 3) => {
-    const victim = accounts.find((a) => a.role === "VICTIM") || accounts[0];
-    const merchant = accounts.find((a) => a.role === "MERCHANT") || accounts[accounts.length - 1];
-    const muleAlpha = accounts.find((a) => a.role === "MULE_INTERMEDIARY") || accounts[1];
-
-    if (!victim || !merchant || !muleAlpha) return;
-
-    if (step === 1) {
-      addLog("▶ [SCENARIO A · STEP 1] Firing Routine Grocery UPI: ₹1,500 to Merchant...", "info");
-      const res = await executeTransfer(victim.id, merchant.id, 1500, "UPI", "Grocery UPI", "A", 1);
-      if (res) {
-        addLog(
-          `✓ [STEP 1 VERIFIED] Amount: ₹1,500 | ML Risk: ${res.composite_risk_score}/100 (${res.composite_risk_band}) -> Normal baseline, no false alarm!`,
-          "success"
-        );
-        setScenarioAStep(1);
-      }
-    } else if (step === 2) {
-      addLog("▶ [SCENARIO A · STEP 2] Firing Monthly Residential Rent: ₹25,000 via NEFT...", "info");
-      const res = await executeTransfer(victim.id, merchant.id, 25000, "NEFT", "Residential Rent", "A", 2);
-      if (res) {
-        addLog(
-          `✓ [STEP 2 VERIFIED] Amount: ₹25,000 | ML Risk: ${res.composite_risk_score}/100 (${res.composite_risk_band}) -> Legitimate recurring obligation. Allowed.`,
-          "success"
-        );
-        setScenarioAStep(2);
-      }
-    } else if (step === 3) {
-      addLog("▶ [SCENARIO A · STEP 3] 🚨 EXECUTING 99.3% ACCOUNT DRAIN: ₹4,70,000 via IMPS...", "critical");
-      const res = await executeTransfer(victim.id, muleAlpha.id, 470000, "IMPS", "High-Value Account Drain", "A", 3);
-      if (res) {
-        const caseId = res.case_id || "FC-20260815-8E916E";
-        setScenarioACaseId(caseId);
-        addLog(
-          `🚨 [HEIST INTERCEPTED] SafeFlow Model Score: ${res.composite_risk_score}/100 (CRITICAL)! Severe capital depletion. Case #${caseId} escalated to SOC!`,
-          "critical",
-          `/dashboard/cases/${caseId}`,
-          "Open Intercepted Case in SafeFlow SOC →",
-          caseId
-        );
-        setScenarioAStep(3);
-      }
+  const runSteps = async (scenario: "A" | "B", steps: number[]) => {
+    if (activeScenario || isSubmitting) return;
+    const origin = accounts.find(a => a.role === "VICTIM") ?? activeSender;
+    const merchant = accounts.find(a => a.role === "MERCHANT") ?? accounts.at(-1);
+    const mules = accounts.filter(a => a.role.includes("MULE"));
+    const targets = scenario === "A" ? [merchant, merchant, mules[0]] : mules;
+    const amounts = scenario === "A" ? [1500, 25000, 470000] : [48500, 49200, 47800, 46900];
+    const setStep = scenario === "A" ? setScenarioAStep : setScenarioBStep;
+    const setCase = scenario === "A" ? setScenarioACaseId : setScenarioBCaseId;
+    setActiveScenario(scenario);
+    if (steps[0] === 1) {
+      setStep(0);
+      setCase("");
     }
-  };
-
-  // Scenario A: Auto-play all 3 steps
-  const runScenarioAAuto = async () => {
-    if (activeScenario) return;
-    setActiveScenario("A");
-    setScenarioAStep(0);
-
-    addLog("⚡ [SCENARIO A AUTO-PLAY] Running all 3 steps with 1.5s pacing...", "warn");
-    await executeScenarioAStep(1);
-    await new Promise((r) => setTimeout(r, 1600));
-    await executeScenarioAStep(2);
-    await new Promise((r) => setTimeout(r, 1600));
-    await executeScenarioAStep(3);
-
-    setActiveScenario(null);
-  };
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // SCENARIO B: PMLA Sub-₹50,000 Structuring Ring (Step-by-Step Interactive Mode)
-  // ───────────────────────────────────────────────────────────────────────────
-
-  const executeScenarioBStep = async (step: 1 | 2 | 3 | 4) => {
-    const victim = accounts.find((a) => a.role === "VICTIM") || accounts[0];
-    const mules = accounts.filter((a) => a.role.includes("MULE"));
-
-    if (!victim || mules.length === 0) return;
-
-    const targetMule = mules[(step - 1) % mules.length]!;
-    const amounts = [48500, 49200, 47800, 46900];
-    const amt = amounts[step - 1] || 48500;
-
-    addLog(
-      `▶ [SCENARIO B · STEP ${step}/4] Dispatching ₹${amt.toLocaleString("en-IN")} to ${targetMule.name} (< ₹50k PMLA threshold)...`,
-      "info"
-    );
-
-    const res = await executeTransfer(
-      victim.id,
-      targetMule.id,
-      amt,
-      "IMPS",
-      `PMLA Structuring Hop ${step}`,
-      "B",
-      step
-    );
-
-    if (res) {
-      if (step === 1) {
-        addLog(
-          `[Hop 1/4] ₹${amt.toLocaleString("en-IN")} -> ${targetMule.name} | ML: ${res.ml_risk_score}/100 (LOW) | Standalone ML sees isolated transfer. Allowed.`,
-          "info"
-        );
-        setScenarioBStep(1);
-      } else if (step === 2) {
-        addLog(
-          `[Hop 2/4] ₹${amt.toLocaleString("en-IN")} -> ${targetMule.name} | ML: ${res.ml_risk_score}/100 (LOW) | k=2 fan-out beginning to form. Allowed.`,
-          "info"
-        );
-        setScenarioBStep(2);
-      } else if (step === 3) {
-        addLog(
-          `[Hop 3/4] ₹${amt.toLocaleString("en-IN")} -> ${targetMule.name} | ⚠️ SAFEFLOW NETWORK ENGINE: Structuring threshold breached (₹1,45,500 total in <10m)!`,
-          "warn"
-        );
-        setScenarioBStep(3);
-      } else if (step === 4) {
-        const caseId = res.case_id || "FC-20260904-STR01";
-        setScenarioBCaseId(caseId);
-        addLog(
-          `🚨 [CRITICAL SYNDICATE FLAGGED] Standalone ML still saw <₹50k, BUT SafeFlow NetworkX Graph Engine detected 1-to-N Smurfing Ring! Composite Risk: 98.4/100 (CRITICAL). Case #${caseId}`,
-          "critical",
-          `/dashboard/cases/${caseId}`,
-          "Inspect Multi-Hop Graph in SafeFlow SOC →",
-          caseId
-        );
-        setScenarioBStep(4);
-      }
-    }
-  };
-
-  // Scenario B: Auto-play all 4 steps
-  const runScenarioBAuto = async () => {
-    if (activeScenario) return;
-    setActiveScenario("B");
-    setScenarioBStep(0);
-
-    addLog("🕸️ [SCENARIO B AUTO-PLAY] Executing PMLA Sub-₹50k Structuring Ring across 4 mules...", "warn");
-    await executeScenarioBStep(1);
-    await new Promise((r) => setTimeout(r, 1400));
-    await executeScenarioBStep(2);
-    await new Promise((r) => setTimeout(r, 1400));
-    await executeScenarioBStep(3);
-    await new Promise((r) => setTimeout(r, 1400));
-    await executeScenarioBStep(4);
-
-    setActiveScenario(null);
-  };
-
-  // Reset balances in MongoDB Atlas
-  const resetBalancesInMongo = async () => {
     try {
-      addLog("[DATABASE RESET] Restoring Demo Trader balance to ₹10,00,000 in MongoDB Atlas...", "info");
+      for (const step of steps) {
+        const target = targets[step - 1];
+        if (!target || target.id === origin.id) {
+          addLog("This scenario needs more demo recipients.", "warn");
+          break;
+        }
+        const amount = amounts[step - 1]!;
+        const channel = scenario === "B" ? "IMPS" : (["UPI", "NEFT", "IMPS"] as const)[step - 1]!;
+        const category = scenario === "B" ? `Transfer ${step}` : ["Groceries", "Rent", "Large transfer"][step - 1];
+        const res = await executeTransfer(origin.id, target.id, amount, channel, category, scenario, step);
+        if (!res) break;
+        setStep(step);
+        setCase(res.case_id ?? "");
+        addLog(
+          `[${step}/${amounts.length}] ₹${amount.toLocaleString("en-IN")} → ${target.name} · ML ${res.ml_risk_score}/100 · Network ${res.network_risk} · Priority ${res.composite_risk_score}/100`,
+          res.case_id ? "critical" : "info",
+          res.case_id ? `/dashboard/cases/${res.case_id}` : undefined,
+          res.case_id ? "Open case" : undefined,
+          res.case_id
+        );
+        if (step !== steps.at(-1)) await new Promise(r => setTimeout(r, 1400));
+      }
+    } finally {
+      setActiveScenario(null);
+    }
+  };
+
+  const resetBalances = async () => {
+    try {
+      addLog("Resetting demo balances…", "info");
       const res = await fetch(`${API_BASE}/api/simulator/reset-balances`, {
         method: "POST",
       });
       if (res.ok) {
-        addLog("✓ [RESET COMPLETE] MongoDB Atlas balances restored! Re-fetching accounts...", "success");
+        addLog("Demo balances restored.", "success");
         await fetchLiveAccounts();
         await fetchLivePassbook();
         setScenarioAStep(0);
         setScenarioBStep(0);
       } else {
-        addLog("[RESET WARNING] Could not reset in MongoDB directly. Resetting local view.", "warn");
+        addLog("Reset unavailable for this ledger.", "warn");
       }
     } catch {
       addLog("[RESET ERROR] Backend unavailable for balance reset.", "warn");
     }
   };
+
+  if (!connected || !activeSender || !selectedRecipient) {
+    return (
+      <main className="min-h-screen grid place-content-center gap-4 bg-[#0d1117] text-white text-center">
+        <h1 className="text-xl font-semibold">SafeFlow Bank Simulator</h1>
+        <p role="status">{loading ? "Loading demo accounts…" : "Could not load demo accounts."}</p>
+        {!loading && <Button onClick={() => { fetchLiveAccounts(); fetchLivePassbook(); }}>Retry</Button>}
+      </main>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#080a0f] text-slate-100 flex flex-col font-sans selection:bg-emerald-500/30 selection:text-emerald-200">
@@ -537,21 +376,21 @@ function BankSimulatorPage() {
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold text-white tracking-tight">Apex Core Banking Simulator</h1>
                 <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/30 text-[10px] font-mono px-2 py-0.5">
-                  v4.3 Production Rail
+                  Demo
                 </Badge>
-                {isMongoConnected ? (
+                {connected ? (
                   <Badge className="bg-cyan-500/15 text-cyan-300 border-cyan-500/30 text-[10px] font-mono flex items-center gap-1">
                     <Database className="size-3" />
-                    MongoDB Atlas: Live
+                    Ledger connected
                   </Badge>
                 ) : (
                   <Badge variant="destructive" className="text-[10px] font-mono">
-                    MongoDB Offline
+                    Ledger unavailable
                   </Badge>
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Double-Entry Ledger Simulation · Live Webhook to SafeFlow SOC Grid
+                Simulated transfers · SafeFlow case monitoring
               </p>
             </div>
           </div>
@@ -560,7 +399,7 @@ function BankSimulatorPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={resetBalancesInMongo}
+              onClick={resetBalances} disabled={isSubmitting || activeScenario !== null}
               className="text-xs font-mono border-border/80 hover:border-emerald-500/50 text-muted-foreground hover:text-white gap-1.5 h-8"
             >
               <RotateCcw className="size-3.5" />
@@ -588,7 +427,7 @@ function BankSimulatorPage() {
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-mono font-bold tracking-wider uppercase text-muted-foreground flex items-center gap-1.5">
               <Users className="size-3.5 text-emerald-400" />
-              Live MongoDB Accounts
+              Demo accounts
             </h2>
             <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/30 text-emerald-400 bg-emerald-500/5">
               Double-Entry
@@ -677,13 +516,6 @@ function BankSimulatorPage() {
             })}
           </div>
 
-          <div className="rounded-xl border border-border/60 bg-[#121620]/60 p-3 text-[11px] text-muted-foreground space-y-1.5">
-            <p className="font-semibold text-white flex items-center gap-1">
-              <Sparkles className="size-3 text-emerald-400" />
-              Dynamic MongoDB Sync:
-            </p>
-            <p>Balances are computed on the fly by aggregating double-entry credits and debits directly in MongoDB Atlas.</p>
-          </div>
         </section>
 
         {/* COLUMN 2: Retail Banking Ops & Passbook (5 Cols) */}
@@ -778,7 +610,7 @@ function BankSimulatorPage() {
                     { label: "₹1,500 (Grocery)", val: "1500" },
                     { label: "₹25,000 (Rent)", val: "25000" },
                     { label: "₹34,500 (Sub-50k)", val: "34500" },
-                    { label: "₹4,70,000 (Drain)", val: "470000" },
+                    { label: "₹4,70,000 (Transfer)", val: "470000" },
                   ].map((chip) => (
                     <button
                       key={chip.val}
@@ -822,7 +654,7 @@ function BankSimulatorPage() {
                 className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-2.5 rounded-xl shadow-md shadow-emerald-950/40 gap-2"
               >
                 <Send className="size-4" />
-                {isSubmitting ? "Settling in MongoDB Atlas..." : `Authorize ₹${parseFloat(amountInput || "0").toLocaleString("en-IN")} Transfer`}
+                {isSubmitting ? "Processing…" : `Authorize ₹${parseFloat(amountInput || "0").toLocaleString("en-IN")} Transfer`}
               </Button>
             </form>
           </div>
@@ -832,7 +664,7 @@ function BankSimulatorPage() {
             <div className="flex items-center justify-between border-b border-border/50 pb-3">
               <h3 className="text-xs font-mono font-bold tracking-wider uppercase text-muted-foreground flex items-center gap-2">
                 <Activity className="size-4 text-emerald-400" />
-                Live Passbook Ledger (MongoDB)
+                Recent transfers
               </h3>
               <Badge variant="outline" className="text-[10px] font-mono border-border">
                 {passbook.length} Entries
@@ -924,7 +756,7 @@ function BankSimulatorPage() {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-rose-300 flex items-center gap-1.5">
                     <ShieldAlert className="size-3.5 text-rose-400" />
-                    Scenario A: 99% Account Drain Heist
+                    Scenario A: Large transfer
                   </span>
                   <Badge variant="outline" className="text-[9px] font-mono border-rose-500/40 text-rose-300">
                     XGBoost Baseline
@@ -932,7 +764,7 @@ function BankSimulatorPage() {
                 </div>
                 
                 <p className="text-[11px] text-muted-foreground leading-snug">
-                  Proves zero false alarms on regular transactions, followed by instant detection of 99.3% balance drain.
+                  Send two everyday payments and a ₹4.7 lakh transfer.
                 </p>
 
                 {/* Step-by-Step Buttons */}
@@ -945,8 +777,8 @@ function BankSimulatorPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => executeScenarioAStep(1)}
-                      disabled={activeScenario !== null}
+                      onClick={() => runSteps("A", [1])}
+                      disabled={activeScenario !== null || isSubmitting}
                       className={cn(
                         "text-[10px] font-mono h-8 px-1 flex flex-col items-center justify-center leading-tight rounded-lg",
                         scenarioAStep >= 1
@@ -961,8 +793,8 @@ function BankSimulatorPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => executeScenarioAStep(2)}
-                      disabled={activeScenario !== null}
+                      onClick={() => runSteps("A", [2])}
+                      disabled={activeScenario !== null || isSubmitting}
                       className={cn(
                         "text-[10px] font-mono h-8 px-1 flex flex-col items-center justify-center leading-tight rounded-lg",
                         scenarioAStep >= 2
@@ -977,8 +809,8 @@ function BankSimulatorPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => executeScenarioAStep(3)}
-                      disabled={activeScenario !== null}
+                      onClick={() => runSteps("A", [3])}
+                      disabled={activeScenario !== null || isSubmitting}
                       className={cn(
                         "text-[10px] font-mono h-8 px-1 flex flex-col items-center justify-center leading-tight rounded-lg",
                         scenarioAStep >= 3
@@ -987,7 +819,7 @@ function BankSimulatorPage() {
                       )}
                     >
                       <span className="font-bold text-rose-400">Step 3 🚨</span>
-                      <span className="text-[9px]">₹4.7L Drain</span>
+                      <span className="text-[9px]">₹4.7L Transfer</span>
                     </Button>
                   </div>
                 </div>
@@ -995,8 +827,8 @@ function BankSimulatorPage() {
                 {/* Auto-Play Button */}
                 <div className="pt-1 flex gap-2">
                   <Button
-                    onClick={runScenarioAAuto}
-                    disabled={activeScenario !== null}
+                    onClick={() => runSteps("A", [1, 2, 3])}
+                    disabled={activeScenario !== null || isSubmitting}
                     size="sm"
                     className="w-full bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs rounded-lg gap-1.5 h-8"
                   >
@@ -1004,14 +836,14 @@ function BankSimulatorPage() {
                     {activeScenario === "A" ? "Running Auto-Play..." : "Auto-Play All 3 Steps"}
                   </Button>
 
-                  {scenarioAStep === 3 && (
-                    <Link to="/dashboard/cases/$caseId" params={{ caseId: "FC-20260815-8E916E" }}>
+                  {scenarioAStep === 3 && scenarioACaseId && (
+                    <Link to="/dashboard/cases/$caseId" params={{ caseId: scenarioACaseId }}>
                       <Button
                         size="sm"
                         variant="outline"
                         className="text-xs font-mono border-rose-500/60 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 h-8 gap-1 rounded-lg shrink-0"
                       >
-                        <span>Case FC-8E916E</span>
+                        <span>Open case</span>
                         <ChevronRight className="size-3" />
                       </Button>
                     </Link>
@@ -1024,7 +856,7 @@ function BankSimulatorPage() {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-violet-300 flex items-center gap-1.5">
                     <Layers className="size-3.5 text-violet-400" />
-                    Scenario B: PMLA Structuring Ring
+                    Scenario B: Rapid transfers
                   </span>
                   <Badge variant="outline" className="text-[9px] font-mono border-violet-500/40 text-violet-300">
                     Graph Differentiator
@@ -1032,7 +864,7 @@ function BankSimulatorPage() {
                 </div>
 
                 <p className="text-[11px] text-muted-foreground leading-snug">
-                  Sub-₹50k transfers evade single-transaction ML, but SafeFlow's NetworkX Graph Engine detects the coordinated fan-out!
+                  Send four payments to different recipients and track network risk.
                 </p>
 
                 {/* Step-by-Step Buttons */}
@@ -1045,8 +877,8 @@ function BankSimulatorPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => executeScenarioBStep(1)}
-                      disabled={activeScenario !== null}
+                      onClick={() => runSteps("B", [1])}
+                      disabled={activeScenario !== null || isSubmitting}
                       className={cn(
                         "text-[9px] font-mono h-8 px-0.5 flex flex-col items-center justify-center leading-tight rounded-lg",
                         scenarioBStep >= 1
@@ -1061,8 +893,8 @@ function BankSimulatorPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => executeScenarioBStep(2)}
-                      disabled={activeScenario !== null}
+                      onClick={() => runSteps("B", [2])}
+                      disabled={activeScenario !== null || isSubmitting}
                       className={cn(
                         "text-[9px] font-mono h-8 px-0.5 flex flex-col items-center justify-center leading-tight rounded-lg",
                         scenarioBStep >= 2
@@ -1077,8 +909,8 @@ function BankSimulatorPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => executeScenarioBStep(3)}
-                      disabled={activeScenario !== null}
+                      onClick={() => runSteps("B", [3])}
+                      disabled={activeScenario !== null || isSubmitting}
                       className={cn(
                         "text-[9px] font-mono h-8 px-0.5 flex flex-col items-center justify-center leading-tight rounded-lg",
                         scenarioBStep >= 3
@@ -1093,8 +925,8 @@ function BankSimulatorPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => executeScenarioBStep(4)}
-                      disabled={activeScenario !== null}
+                      onClick={() => runSteps("B", [4])}
+                      disabled={activeScenario !== null || isSubmitting}
                       className={cn(
                         "text-[9px] font-mono h-8 px-0.5 flex flex-col items-center justify-center leading-tight rounded-lg",
                         scenarioBStep >= 4
@@ -1111,8 +943,8 @@ function BankSimulatorPage() {
                 {/* Auto-Play Button */}
                 <div className="pt-1 flex gap-2">
                   <Button
-                    onClick={runScenarioBAuto}
-                    disabled={activeScenario !== null}
+                    onClick={() => runSteps("B", [1, 2, 3, 4])}
+                    disabled={activeScenario !== null || isSubmitting}
                     size="sm"
                     className="w-full bg-violet-600 hover:bg-violet-500 text-white font-semibold text-xs rounded-lg gap-1.5 h-8"
                   >
@@ -1120,7 +952,7 @@ function BankSimulatorPage() {
                     {activeScenario === "B" ? "Running Auto-Play..." : "Auto-Play All 4 Hops"}
                   </Button>
 
-                  {scenarioBStep >= 3 && (
+                  {scenarioBStep >= 3 && scenarioBCaseId && (
                     <Link to="/dashboard/cases/$caseId" params={{ caseId: scenarioBCaseId }}>
                       <Button
                         size="sm"

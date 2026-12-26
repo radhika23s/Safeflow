@@ -1,20 +1,28 @@
-import certifi
-from pymongo import MongoClient
-from bson import ObjectId
+"""Optional connection check for a configured demo ledger."""
+import os
 
-URI = "mongodb+srv://digvijayb044:dbmongo@cluster0.iwjg1gh.mongodb.net/banking_system?retryWrites=true&w=majority"
-client = MongoClient(URI, tlsCAFile=certifi.where())
-db = client["banking_system"]
+from dotenv import load_dotenv
 
-accounts = list(db.accounts.find({}))
-print(f"Found {len(accounts)} accounts in MongoDB:")
-for a in accounts:
-    uid = a.get("user")
-    user = db.users.find_one({"_id": uid})
-    uname = user.get("name") if user else "Unknown"
-    email = user.get("email") if user else "Unknown"
-    ledgers = list(db.ledgers.find({"account": a["_id"]}))
-    credits = sum(float(l["amount"]) for l in ledgers if l.get("type") == "credit")
-    debits = sum(float(l["amount"]) for l in ledgers if l.get("type") == "debit")
-    balance = credits - debits
-    print(f"  Account ID: {a['_id']} | User: {uname} ({email}) | Balance: INR {balance:,.2f}")
+
+def main():
+    load_dotenv()
+    uri = os.getenv("MONGO_URI", "").strip()
+    if not uri:
+        print("Local simulator selected. MongoDB check skipped.")
+        return
+
+    import certifi
+    from pymongo import MongoClient
+    from pymongo.errors import PyMongoError
+
+    try:
+        with MongoClient(host=uri, serverSelectionTimeoutMS=4000,
+                         tlsCAFile=certifi.where()) as client:
+            client.admin.command("ping")
+    except (ValueError, PyMongoError):
+        raise SystemExit("MongoDB connection failed. Check the demo ledger configuration.") from None
+    print("MongoDB connection successful.")
+
+
+if __name__ == "__main__":
+    main()

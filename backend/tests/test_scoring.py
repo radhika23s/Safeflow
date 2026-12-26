@@ -12,17 +12,16 @@ import math
 import pytest
 import numpy as np
 import pandas as pd
-import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from features import engineer_features, TYPE_MAP, FEATURE_COLS, SUPPORTED_TYPES
 
-BASE = "http://127.0.0.1:8000"
+BASE = ""
 
 
-def _login():
-    r = requests.post(f"{BASE}/api/auth/login", json={
+def _login(api):
+    r = api.post(f"{BASE}/api/auth/login", json={
         "email": "marcus.johnson@smarthorizon.ai", "password": "demo-password"
     })
     assert r.status_code == 200
@@ -43,7 +42,7 @@ class TestFeatureParity:
             "oldbalanceDest": 0.0, "newbalanceDest": amount,
         }
 
-    def test_engineering_matches_feature_cols(self):
+    def test_engineering_matches_feature_cols(self, api):
         """engineer_features must emit exactly the 14 features in exact order."""
         txn = self._make_txn(50000.0)
         df = pd.DataFrame([txn])
@@ -51,7 +50,7 @@ class TestFeatureParity:
         assert list(result.columns) == FEATURE_COLS
         assert len(result.columns) == 14
 
-    def test_hour_and_night_features(self):
+    def test_hour_and_night_features(self, api):
         """Step 3 (3 AM) should be night; step 14 (2 PM) should not be night."""
         night_txn = self._make_txn(step=3)
         day_txn = self._make_txn(step=14)
@@ -69,7 +68,7 @@ class TestFeatureParity:
 class TestTypeEncoding:
     """Validate one-hot encoding across supported transaction rails."""
 
-    def test_unknown_type_maps_to_all_zeros(self):
+    def test_unknown_type_maps_to_all_zeros(self, api):
         txn = {
             "step": 100, "type": "UNKNOWN_RAIL", "amount": 5000.0,
             "oldbalanceOrg": 10000.0, "newbalanceOrig": 5000.0,
@@ -80,7 +79,7 @@ class TestTypeEncoding:
         for t in SUPPORTED_TYPES:
             assert result[f"type_{t}"].iloc[0] == 0
 
-    def test_known_types_encode_correctly(self):
+    def test_known_types_encode_correctly(self, api):
         for type_name in SUPPORTED_TYPES:
             txn = {
                 "step": 100, "type": type_name, "amount": 5000.0,
@@ -100,7 +99,7 @@ class TestTypeEncoding:
 class TestInputValidation:
     """Reject invalid inputs: negative balances, NaN, inf, missing amount."""
 
-    def test_negative_balance_rejected(self):
+    def test_negative_balance_rejected(self, api):
         txn = {
             "step": 100, "type": "TRANSFER", "amount": 5000.0,
             "oldbalanceOrg": -1.0, "newbalanceOrig": 0.0,
@@ -110,7 +109,7 @@ class TestInputValidation:
         with pytest.raises(ValueError, match="negative"):
             engineer_features(df)
 
-    def test_nan_balance_rejected(self):
+    def test_nan_balance_rejected(self, api):
         txn = {
             "step": 100, "type": "TRANSFER", "amount": 5000.0,
             "oldbalanceOrg": float("nan"), "newbalanceOrig": 0.0,
@@ -120,7 +119,7 @@ class TestInputValidation:
         with pytest.raises(ValueError, match="non-finite"):
             engineer_features(df)
 
-    def test_inf_amount_rejected(self):
+    def test_inf_amount_rejected(self, api):
         txn = {
             "step": 100, "type": "TRANSFER", "amount": float("inf"),
             "oldbalanceOrg": 10000.0, "newbalanceOrig": 5000.0,
@@ -130,7 +129,7 @@ class TestInputValidation:
         with pytest.raises(ValueError, match="non-finite"):
             engineer_features(df)
 
-    def test_missing_amount_rejected(self):
+    def test_missing_amount_rejected(self, api):
         df = pd.DataFrame([{"step": 100, "type": "TRANSFER"}])
         with pytest.raises(ValueError, match="Missing required"):
             engineer_features(df)
@@ -141,27 +140,27 @@ class TestInputValidation:
 class TestScoringConsistency:
     """Score from /score/analyze and /investigate must use the same override logic."""
 
-    def test_same_transaction_same_score(self):
+    def test_same_transaction_same_score(self, api):
         """Investigation must use the centralized score_transaction function with calibrated bands."""
-        token = _login()
+        token = _login(api)
         headers = {"Authorization": f"Bearer {token}"}
 
         # Create a case via investigation
-        r = requests.post(f"{BASE}/api/investigate/TXN-001",
-                          headers=headers, timeout=60)
-        if r.status_code == 200:
-            inv_result = r.json()
-            inv_score = inv_result.get("risk_score")
-            inv_band = inv_result.get("risk_band")
-            # The risk_score should be consistent with the calibrated bands:
-            if inv_band == "LOW":
-                assert inv_score < 20
-            elif inv_band == "MEDIUM":
-                assert 20 <= inv_score < 50
-            elif inv_band == "HIGH":
-                assert 50 <= inv_score < 80
-            elif inv_band == "CRITICAL":
-                assert inv_score >= 80
+        r = api.post(f"{BASE}/api/investigate/TXN-001",
+                          headers=headers)
+        assert r.status_code == 200
+        inv_result = r.json()
+        inv_score = inv_result.get("risk_score")
+        inv_band = inv_result.get("risk_band")
+        # The risk_score should be consistent with the calibrated bands:
+        if inv_band == "LOW":
+            assert inv_score < 20
+        elif inv_band == "MEDIUM":
+            assert 20 <= inv_score < 50
+        elif inv_band == "HIGH":
+            assert 50 <= inv_score < 80
+        elif inv_band == "CRITICAL":
+            assert inv_score >= 80
 
 
 # ── TC-C02: Override transparency ───────────────────────────────────────────
@@ -169,16 +168,16 @@ class TestScoringConsistency:
 class TestOverrideTransparency:
     """rule_adjustments must clearly flag when severity override was applied."""
 
-    def test_model_probability_exposed(self):
+    def test_model_probability_exposed(self, api):
         """Response must include both model_probability and risk_score."""
-        token = _login()
+        token = _login(api)
         headers = {"Authorization": f"Bearer {token}"}
 
-        r = requests.post(f"{BASE}/api/investigate/TXN-001",
-                          headers=headers, timeout=60)
-        if r.status_code == 200:
-            data = r.json()
-            assert "model_probability" in data, \
-                "Response must include model_probability (pre-override)"
-            assert "risk_score" in data, "Response must include risk_score"
-            assert "rule_adjustments" in data, "Response must include rule_adjustments"
+        r = api.post(f"{BASE}/api/investigate/TXN-001",
+                          headers=headers)
+        assert r.status_code == 200
+        data = r.json()
+        assert "model_probability" in data, \
+            "Response must include model_probability (pre-override)"
+        assert "risk_score" in data, "Response must include risk_score"
+        assert "rule_adjustments" in data, "Response must include rule_adjustments"

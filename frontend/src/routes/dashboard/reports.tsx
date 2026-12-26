@@ -3,41 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { FileText, Download, CheckCircle2, Eye, Loader2 } from "lucide-react";
 import { DashboardLayout } from "@/components/dashboard/DashboardLayout";
 import { Button } from "@/components/ui/button";
-import { listCases, type BackendCase } from "@/lib/api";
+import { listCases } from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/reports")({
   component: ReportsPage,
 });
-
-const mockReports = [
-  {
-    id: "REP-2026-0891",
-    title: "FIU-IND Suspicious Transaction Report (STR)",
-    caseId: "FC-20260815-83D0B1",
-    type: "Regulatory Filing (STR)",
-    status: "Generated",
-    date: "2026-08-20",
-    author: "AI Multi-Agent System",
-  },
-  {
-    id: "REP-2026-0888",
-    title: "Cross-Border Wire Velocity Analysis",
-    caseId: "FC-20260815-8616E2",
-    type: "Risk Intelligence",
-    status: "Pending Review",
-    date: "2026-08-19",
-    author: "Sarah Chen",
-  },
-  {
-    id: "REP-2026-0882",
-    title: "Quarterly AML Compliance Audit Summary",
-    caseId: "FC-20260815-8E916E",
-    type: "Audit Log",
-    status: "Published",
-    date: "2026-08-15",
-    author: "Alex Chen",
-  },
-];
 
 function ReportsPage() {
   const { data: casesData, isLoading, isError } = useQuery({
@@ -47,34 +17,16 @@ function ReportsPage() {
     staleTime: 10_000,
   });
 
-  const reports = casesData?.cases && casesData.cases.length > 0
-    ? casesData.cases.map((c: BackendCase, idx: number) => ({
-        id: `REP-2026-${String(idx + 1).padStart(4, "0")}`,
-        title: c.str_draft
-          ? `FIU-IND Suspicious Transaction Report (STR)`
-          : `Investigation Summary · ${c.recommended_action}`,
-        caseId: c.case_id,
-        type: c.risk_band === "CRITICAL" || c.risk_band === "HIGH" ? "STR / Regulatory Filing" : "Internal AML Audit",
-        status: c.status === "CLOSED" ? "Approved" : c.investigation_report ? "Generated" : "Drafting",
-        date: new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" }).format(new Date(c.opened_at || Date.now())),
-        author: c.analyst_id || "Orchestrator Agent",
-      }))
-    : mockReports;
+  const reports = (casesData?.cases ?? []).filter(c=>c.str_draft || c.investigation_report).map(c=>({
+    id:`REP-${c.case_id}`, caseId:c.case_id,
+    title:c.str_draft?"Suspicious transaction draft":"Investigation summary",
+    status:"Generated", type:c.str_draft?"STR draft":"Internal review",
+    date:new Date(c.updated_at || c.opened_at).toLocaleDateString("en-IN"),
+    author:c.analyst_id || "SafeFlow", body:c.str_draft || c.investigation_report || "",
+  }));
 
   const downloadReport = (reportItem: (typeof reports)[0]) => {
-    const textContent = `=====================================================
-SAFE FLOW - FINANCIAL CRIME INVESTIGATION REPORT
-=====================================================
-Report ID: ${reportItem.id}
-Case Reference: ${reportItem.caseId}
-Type: ${reportItem.type}
-Status: ${reportItem.status}
-Generated: ${reportItem.date}
-Author: ${reportItem.author}
-Authority: Financial Intelligence Unit - India (FIU-IND)
-Act: Prevention of Money Laundering Act (PMLA), 2002
-=====================================================
-`;
+    const textContent = reportItem.body;
     const blob = new Blob([textContent], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -93,9 +45,9 @@ Act: Prevention of Money Laundering Act (PMLA), 2002
               <FileText className="size-5" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-foreground">Audit & Filing Repository</h2>
+              <h2 className="text-lg font-semibold text-foreground">Investigation reports</h2>
               <p className="text-xs text-muted-foreground">
-                Generated investigation reports, FIU-IND STR filings, and compliance documentation.
+                Open a case or export its latest draft for review.
               </p>
             </div>
           </div>
@@ -110,7 +62,7 @@ Act: Prevention of Money Laundering Act (PMLA), 2002
         {isLoading && (
           <div className="flex items-center justify-center gap-2 py-8 text-muted-foreground">
             <Loader2 className="size-4 animate-spin" />
-            <span className="text-sm">Loading regulatory filings...</span>
+            <span className="text-sm">Loading reports…</span>
           </div>
         )}
 
@@ -188,9 +140,12 @@ Act: Prevention of Money Laundering Act (PMLA), 2002
           </div>
         </div>
 
+        {!isError && !isLoading && !reports.length && (
+          <p className="text-center text-sm text-muted-foreground">Run a case investigation to create a report.</p>
+        )}
         {isError && (
           <p className="text-center text-xs text-muted-foreground">
-            ⚠ Backend offline — displaying local demo repository
+            ⚠ Reports unavailable
           </p>
         )}
       </div>

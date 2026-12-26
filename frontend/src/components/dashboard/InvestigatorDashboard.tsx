@@ -9,50 +9,10 @@ import {
 } from "lucide-react";
 import { StatCard } from "./StatCard";
 import { InsiderSummaryWidget } from "./InsiderSummaryWidget";
-import { demoCase } from "@/data/mock-investigation";
+
 import { cn } from "@/lib/utils";
 import type { Case } from "@/types/investigation";
 import { getCaseStats, listCases, getAuditLog } from "@/lib/api";
-
-// Generate mock cases based on the demo case pattern
-const generateMockCases = (): Case[] => {
-  const baseCase = demoCase;
-  return [
-    baseCase,
-    {
-      ...baseCase,
-      id: "FC-2026-00422",
-      alert: "Unusual destination country & rapid transfer",
-      openedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-      risk: { ...baseCase.risk, value: 72, level: "HIGH" },
-      recommendation: "VERIFY",
-    },
-    {
-      ...baseCase,
-      id: "FC-2026-00420",
-      alert: "Large cash withdrawal flagged across multiple ATMs",
-      openedAt: new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString(),
-      risk: { ...baseCase.risk, value: 58, level: "MEDIUM" },
-      recommendation: "VERIFY",
-    },
-    {
-      ...baseCase,
-      id: "FC-2026-00419",
-      alert: "Round-tripping circular transfer signal",
-      openedAt: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(),
-      risk: { ...baseCase.risk, value: 45, level: "MEDIUM" },
-      recommendation: "ALLOW",
-    },
-    {
-      ...baseCase,
-      id: "FC-2026-00418",
-      alert: "Minor velocity alert within expected baseline",
-      openedAt: new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString(),
-      risk: { ...baseCase.risk, value: 28, level: "LOW" },
-      recommendation: "ALLOW",
-    },
-  ];
-};
 
 const getStatusBadge = (recommendation: string) => {
   switch (recommendation) {
@@ -87,7 +47,7 @@ export interface InvestigatorDashboardProps {
 }
 
 export function InvestigatorDashboard({ userRole = "investigator" }: InvestigatorDashboardProps) {
-  const mockCases = generateMockCases();
+
 
   // Try to fetch real stats from backend
   const { data: stats } = useQuery({
@@ -130,22 +90,13 @@ export function InvestigatorDashboard({ userRole = "investigator" }: Investigato
           evidence: [],
           transactionId: c.transaction_id,
         }))
-      : mockCases;
+      : [];
 
-  // Use API stats when available, otherwise compute from mock data
-  const openCases = stats
-    ? (stats.by_status.find((s) => s.status === "OPEN")?.count ?? stats.total)
-    : displayCases.length;
+  const countByStatus = (status: string) =>
+    stats ? stats.by_status.find(s => s.status === status)?.count ?? 0 : "—";
   const highRiskCases = stats
-    ? ((stats.by_band.find((b) => b.risk_band === "HIGH")?.count ?? 0) +
-       (stats.by_band.find((b) => b.risk_band === "CRITICAL")?.count ?? 0))
-    : displayCases.filter((c) => c.risk.level === "HIGH" || c.risk.level === "CRITICAL").length;
-  const pendingReviews = stats
-    ? (stats.by_status.find((s) => s.status === "OPEN")?.count ?? 0)
-    : displayCases.filter((c) => c.recommendation === "VERIFY").length;
-  const escalatedCases = stats
-    ? (stats.by_status.find((s) => s.status === "ESCALATED")?.count ?? 0)
-    : displayCases.filter((c) => c.recommendation === "ESCALATE").length;
+    ? stats.by_band.filter(b => ["HIGH", "CRITICAL"].includes(b.risk_band)).reduce((sum, b) => sum + b.count, 0)
+    : "—";
 
   const riskDistribution = {
     HIGH: stats
@@ -158,37 +109,6 @@ export function InvestigatorDashboard({ userRole = "investigator" }: Investigato
       ? (stats.by_band.find((b) => b.risk_band === "LOW")?.count ?? 0)
       : displayCases.filter((c) => c.risk.level === "LOW").length,
   };
-
-  const defaultActivityEvents = [
-    {
-      id: "evt-1",
-      type: "escalate",
-      description: "Case FC-2026-00421 escalated to senior analyst review",
-      time: "2 minutes ago",
-      icon: AlertTriangle,
-    },
-    {
-      id: "evt-2",
-      type: "review",
-      description: "AI Risk score re-evaluated for case FC-2026-00422",
-      time: "12 minutes ago",
-      icon: TrendingUp,
-    },
-    {
-      id: "evt-3",
-      type: "complete",
-      description: "Case FC-2026-00420 marked for verification",
-      time: "28 minutes ago",
-      icon: CheckCircle2,
-    },
-    {
-      id: "evt-4",
-      type: "alert",
-      description: "New automated alert FC-2026-00423 ingested from transaction gateway",
-      time: "1 hour ago",
-      icon: AlertTriangle,
-    },
-  ];
 
   const activityEvents =
     auditData && auditData.length > 0
@@ -209,22 +129,22 @@ export function InvestigatorDashboard({ userRole = "investigator" }: Investigato
             ? CheckCircle2
             : TrendingUp,
         }))
-      : defaultActivityEvents;
+      : [];
 
   return (
     <div className="space-y-6">
       {/* Top Statistics */}
       <section>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <StatCard label="Open Cases" value={openCases} icon={<Zap className="size-4" />} />
+          <StatCard label="Open Cases" value={countByStatus("OPEN")} icon={<Zap className="size-4" />} />
           <StatCard
             label="High Risk Cases"
             value={highRiskCases}
             icon={<AlertTriangle className="size-4" />}
-            trend={{ direction: "up", value: 12 }}
+
           />
-          <StatCard label="Pending Reviews" value={pendingReviews} icon={<Clock className="size-4" />} />
-          <StatCard label="Escalated Cases" value={escalatedCases} icon={<TrendingUp className="size-4" />} />
+          <StatCard label="Monitoring" value={countByStatus("MONITORING")} icon={<Clock className="size-4" />} />
+          <StatCard label="Escalated Cases" value={countByStatus("ESCALATED")} icon={<TrendingUp className="size-4" />} />
         </div>
       </section>
 

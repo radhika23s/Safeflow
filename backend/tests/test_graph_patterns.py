@@ -7,18 +7,17 @@ and VELOCITY patterns when given multi-transaction data.
 import os
 import sys
 import pytest
-import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from routers.graph import _detect_patterns
 import networkx as nx
 
-BASE = "http://127.0.0.1:8000"
+BASE = ""
 
 
-def _login():
-    r = requests.post(f"{BASE}/api/auth/login", json={
+def _login(api):
+    r = api.post(f"{BASE}/api/auth/login", json={
         "email": "marcus.johnson@smarthorizon.ai", "password": "demo-password"
     })
     assert r.status_code == 200
@@ -30,7 +29,7 @@ def _login():
 class TestPatternDetection:
     """Test the _detect_patterns function directly."""
 
-    def test_fan_out_detected(self):
+    def test_fan_out_detected(self, api):
         """5+ outbound transfers from one sender should produce FAN_OUT."""
         G = nx.DiGraph()
         sender = "ACCT-SENDER"
@@ -42,7 +41,7 @@ class TestPatternDetection:
         types = [p["type"] for p in patterns]
         assert "FAN_OUT" in types, f"Expected FAN_OUT, got: {types}"
 
-    def test_fan_in_detected(self):
+    def test_fan_in_detected(self, api):
         """5+ inbound transfers to one receiver should produce FAN_IN."""
         G = nx.DiGraph()
         receiver = "ACCT-RECEIVER"
@@ -54,7 +53,7 @@ class TestPatternDetection:
         types = [p["type"] for p in patterns]
         assert "FAN_IN" in types, f"Expected FAN_IN, got: {types}"
 
-    def test_circular_detected(self):
+    def test_circular_detected(self, api):
         """A→B→C→A cycle should produce CIRCULAR."""
         G = nx.DiGraph()
         G.add_edge("A", "B", amount=1000)
@@ -65,7 +64,7 @@ class TestPatternDetection:
         types = [p["type"] for p in patterns]
         assert "CIRCULAR" in types, f"Expected CIRCULAR, got: {types}"
 
-    def test_velocity_detected(self):
+    def test_velocity_detected(self, api):
         """6+ outbound edges should produce FAN_OUT dispersion pattern."""
         G = nx.DiGraph()
         sender = "ACCT-FAST"
@@ -76,7 +75,7 @@ class TestPatternDetection:
         types = [p["type"] for p in patterns]
         assert "FAN_OUT" in types, f"Expected FAN_OUT, got: {types}"
 
-    def test_mule_network_detected(self):
+    def test_mule_network_detected(self, api):
         """Fan-out + circular together should produce FAN_OUT, CIRCULAR, and LAYERED_MULE."""
         G = nx.DiGraph()
         sender = "MULE"
@@ -94,7 +93,7 @@ class TestPatternDetection:
         assert "CIRCULAR" in types
         assert "LAYERED_MULE" in types, f"Expected LAYERED_MULE, got: {types}"
 
-    def test_single_transaction_no_patterns(self):
+    def test_single_transaction_no_patterns(self, api):
         """A single sender→receiver edge should detect NO patterns."""
         G = nx.DiGraph()
         G.add_edge("A", "B", amount=1000)
@@ -107,39 +106,39 @@ class TestPatternDetection:
 class TestGraphEndpoint:
     """Test that GET /api/graph/{case_id} queries related transactions."""
 
-    def test_graph_returns_related_transactions(self):
+    def test_graph_returns_related_transactions(self, api):
         """Graph endpoint should query ALL related txns, not just the case txn."""
-        token = _login()
+        token = _login(api)
         headers = {"Authorization": f"Bearer {token}"}
 
         # First create a case via investigation
-        r = requests.post(f"{BASE}/api/investigate/TXN-001",
-                          headers=headers, timeout=60)
-        if r.status_code == 200:
-            case_id = r.json()["case_id"]
-            # Now get the graph — should show all ACCT-A1's related transactions
-            r2 = requests.get(f"{BASE}/api/graph/{case_id}", headers=headers)
-            assert r2.status_code == 200
-            data = r2.json()
-            # TXN-001 through TXN-005 all share sender ACCT-A1
-            assert data.get("node_count", 0) > 2, \
-                f"Expected >2 nodes (multiple related txns), got {data.get('node_count')}"
+        r = api.post(f"{BASE}/api/investigate/TXN-001",
+                          headers=headers)
+        assert r.status_code == 200
+        case_id = r.json()["case_id"]
+        # Now get the graph — should show all ACCT-A1's related transactions
+        r2 = api.get(f"{BASE}/api/graph/{case_id}", headers=headers)
+        assert r2.status_code == 200
+        data = r2.json()
+        # TXN-001 through TXN-005 all share sender ACCT-A1
+        assert data.get("node_count", 0) > 2, \
+            f"Expected >2 nodes (multiple related txns), got {data.get('node_count')}"
 
-    def test_investigate_detects_fanout(self):
+    def test_investigate_detects_fanout(self, api):
         """Investigation of a fan-out sender should detect FAN_OUT pattern."""
-        token = _login()
+        token = _login(api)
         headers = {"Authorization": f"Bearer {token}"}
 
         # Seed fan-out transactions in the test DB
-        r = requests.post(f"{BASE}/api/investigate/TXN-FANOUT-1",
-                          headers=headers, timeout=60)
-        if r.status_code == 200:
-            data = r.json()
-            graph_ctx = data.get("graph_context", {})
-            patterns = graph_ctx.get("patterns", [])
-            pattern_types = [p["type"] for p in patterns]
-            assert "FAN_OUT" in pattern_types, \
-                f"Expected FAN_OUT in patterns, got: {pattern_types}"
+        r = api.post(f"{BASE}/api/investigate/TXN-FANOUT-1",
+                          headers=headers)
+        assert r.status_code == 200
+        data = r.json()
+        graph_ctx = data.get("graph_context", {})
+        patterns = graph_ctx.get("patterns", [])
+        pattern_types = [p["type"] for p in patterns]
+        assert "FAN_OUT" in pattern_types, \
+            f"Expected FAN_OUT in patterns, got: {pattern_types}"
 
 
 # ── POST /api/graph/analyze (ad-hoc) ────────────────────────────────────────
@@ -147,8 +146,8 @@ class TestGraphEndpoint:
 class TestAdHocGraphAnalysis:
     """Test the POST /api/graph/analyze endpoint with multi-transaction input."""
 
-    def test_multi_transaction_graph(self):
-        token = _login()
+    def test_multi_transaction_graph(self, api):
+        token = _login(api)
         headers = {"Authorization": f"Bearer {token}"}
 
         transactions = [
@@ -157,7 +156,7 @@ class TestAdHocGraphAnalysis:
              "timestamp": f"2026-08-01T10:{i*5:02d}:00Z"}
             for i in range(5)
         ]
-        r = requests.post(f"{BASE}/api/graph/analyze",
+        r = api.post(f"{BASE}/api/graph/analyze",
                           json={"transactions": transactions}, headers=headers)
         assert r.status_code == 200
         data = r.json()

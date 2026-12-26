@@ -85,23 +85,12 @@ async def generate_str_draft(
         ),
 
         # ── Insider involvement (evidence-backed employee correlation) ─────────
-        "insider_involvement": _build_insider_block(conn, clean_id),
+        "insider_involvement": _build_insider_block(conn, case_dict["case_id"]),
 
-        "regulatory_basis": [
-            "PMLA 2002, Section 12 — Obligation to maintain records and report",
-            "RBI Master Direction on Fraud Risk Management 2024",
-            "NPCI UPI OC No. 138 — Suspicious transaction monitoring",
-        ],
-
-        "declaration": (
-            "I hereby certify that the information given above is true and correct "
-            "to the best of my knowledge and belief. This STR is filed in compliance "
-            "with Prevention of Money Laundering Act, 2002."
-        ),
-
+        "review_required": True,
         "status": "DRAFT — Pending Analyst Review",
         "generated_at": now.isoformat(),
-        "generated_by": "Horizon AI Investigation System v2.1",
+        "generated_by": "SafeFlow",
     }
 
     return str_draft
@@ -114,7 +103,7 @@ def _build_insider_block(conn: sqlite3.Connection, case_id: str) -> dict:
         """SELECT a.*, e.name AS employee_name, e.designation, e.branch_city
            FROM insider_alerts a
            LEFT JOIN employees e ON e.employee_id = a.employee_id
-           WHERE a.case_id = ? OR a.case_id IS NULL
+           WHERE a.case_id = ?
            ORDER BY CASE a.severity WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 ELSE 2 END""",
         (case_id,),
     ).fetchall():

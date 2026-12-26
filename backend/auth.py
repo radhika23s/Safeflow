@@ -25,15 +25,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 _bearer = HTTPBearer(auto_error=False)
-_secret = os.getenv("AUTH_SECRET") or "change-this-to-a-secure-random-string-in-production"
-_demo_password = os.getenv("DEMO_PASSWORD", "demo-password")
+_secret = os.getenv("AUTH_SECRET") or os.getenv("SECRET_KEY") or secrets.token_urlsafe(48)
 _ttl_seconds = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "28800"))
 
-_USERS = {
-    "marcus.johnson@smarthorizon.ai": ("Marcus Johnson", "investigator"),
-    "sarah.chen@smarthorizon.ai": ("Sarah Chen", "manager"),
-    "alex.chen@smarthorizon.ai": ("Alex Chen", "administrator"),
-}
 
 # ============================================================================
 # Role-Based Access Control (RBAC) — Three Lines of Defense
@@ -130,58 +124,52 @@ def _decode(token: str) -> dict:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired access token") from exc
 
 
-def _hash_pwd(pwd: str) -> str:
-    return hashlib.sha256(("safeflow:" + pwd).encode()).hexdigest()
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${digest.hex()}"
 
 
 def authenticate(body: LoginRequest) -> dict:
-    email = str(body.email).lower().strip()
-
-    # 1. Check SQLite users table
     from database import DB_PATH
-    if os.path.exists(DB_PATH):
-        try:
-            conn = sqlite3.connect(DB_PATH)
-            conn.row_factory = sqlite3.Row
-            row = conn.execute("SELECT * FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
-            conn.close()
-            if row:
-                if row["status"] != "Active":
-                    raise HTTPException(status.HTTP_403_FORBIDDEN, "Account is deactivated. Contact an administrator.")
-                pwd_hash = _hash_pwd(body.password)
-                if not (hmac.compare_digest(row["password_hash"], pwd_hash) or hmac.compare_digest(body.password, _demo_password)):
-                    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
-
-                name = row["name"]
-                role = row["role"]
-                now = int(time.time())
-                claims = {"sub": row["id"], "email": email, "name": name, "role": role, "iat": now, "exp": now + _ttl_seconds}
-                return {
-                    "access_token": _encode(claims),
-                    "token_type": "bearer",
-                    "expires_in": _ttl_seconds,
-                    "user": {"id": row["id"], "email": email, "name": name, "role": role},
-                }
-        except HTTPException:
-            raise
-        except Exception:
-            pass
-
-    # 2. Fallback to _USERS for compatibility
-    user = _USERS.get(email)
-    if not user or not hmac.compare_digest(body.password, _demo_password):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
-    name, role = user
+    from contextlib import closing
+    email = body.email.lower().strip()
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if not row or row["status"] != "Active":
+            raise HTTPException(401, "Invalid email or password")
+        stored = row["password_hash"]
+        if stored.startswith("scrypt$"):
+            _, salt, digest = stored.split("$")
+            actual = hashlib.scrypt(body.password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1, dklen=32)
+            valid = hmac.compare_digest(actual.hex(), digest)
+        else:
+            legacy = hashlib.sha256(("safeflow:" + body.password).encode()).hexdigest()
+            valid = hmac.compare_digest(stored, legacy)
+            if valid:
+                conn.execute("UPDATE users SET password_hash=? WHERE id=? AND password_hash=?",
+                             (hash_password(body.password), row["id"], stored))
+                conn.commit()
+        if not valid:
+            raise HTTPException(401, "Invalid email or password")
     now = int(time.time())
-    claims = {"sub": email, "email": email, "name": name, "role": role, "iat": now, "exp": now + _ttl_seconds}
-    return {"access_token": _encode(claims), "token_type": "bearer", "expires_in": _ttl_seconds, "user": {"email": email, "name": name, "role": role}}
+    profile = {key: row[key] for key in ("id", "email", "name", "role")}
+    claims = {**profile, "sub": row["id"], "iat": now, "exp": now + _ttl_seconds}
+    return {"access_token": _encode(claims), "token_type": "bearer", "expires_in": _ttl_seconds, "user": profile}
 
 
 def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> CurrentUser:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
+    from database import DB_PATH
+    from contextlib import closing
     claims = _decode(credentials.credentials)
-    return CurrentUser(user_id=claims["sub"], email=claims["email"], name=claims["name"], role=claims["role"])
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        row = conn.execute("SELECT id,email,name,role FROM users WHERE id=? AND status='Active'", (claims["sub"],)).fetchone()
+    if not row:
+        raise HTTPException(401, "Account unavailable")
+    return CurrentUser(user_id=row[0], email=row[1], name=row[2], role=row[3])
 
 
 def require_roles(*roles: str):

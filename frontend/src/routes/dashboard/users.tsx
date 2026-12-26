@@ -31,7 +31,7 @@ function UsersPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [userRole, setUserRole] = useState("investigator");
-  const [password, setPassword] = useState("demo-password");
+  const [password, setPassword] = useState("");
   const [formError, setFormError] = useState("");
 
   // Fetch real users from backend SQLite
@@ -54,7 +54,7 @@ function UsersPage() {
       setName("");
       setEmail("");
       setUserRole("investigator");
-      setPassword("demo-password");
+      setPassword("");
       setShowAdd(false);
       setFormError("");
     },
@@ -90,7 +90,7 @@ function UsersPage() {
       name: name.trim(),
       email: email.trim().toLowerCase(),
       role: userRole,
-      password: password || "demo-password",
+      password,
     });
   };
 
@@ -289,21 +289,21 @@ function UsersPage() {
               <div>
                 <label className="text-sm font-medium text-foreground">Temporary Password</label>
                 <input
-                  type="text"
+                  type="password" required minLength={10} maxLength={256} autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="demo-password"
+                  placeholder="At least 10 characters"
                   className="mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground font-mono outline-none focus:ring-2 focus:ring-primary/20"
                 />
                 <p className="text-[11px] text-muted-foreground mt-1">
-                  Default password is <code className="text-primary font-mono">demo-password</code>.
+                  Choose a unique password for this user.
                 </p>
               </div>
 
               <Button
                 type="submit"
                 className="w-full mt-2"
-                disabled={createMutation.isPending}
+                disabled={createMutation.isPending || password.length < 10}
               >
                 {createMutation.isPending ? "Creating User…" : "Create User Account"}
               </Button>

@@ -5,10 +5,6 @@ import { DashboardLayout } from "@/components/dashboard/DashboardLayout";
 import { InvestigationWorkspace } from "@/components/investigation/InvestigationWorkspace";
 import {
   agents,
-  demoCase,
-  evidenceChips,
-  graphEdges,
-  graphNodes,
   regulatorySources,
 } from "@/data/mock-investigation";
 import {
@@ -25,6 +21,7 @@ import type { Case, InvestigationReport, RiskLevel, GraphNode, GraphEdge } from 
 
 export const Route = createFileRoute("/dashboard/cases/$caseId")({
   component: CaseWorkspacePage,
+  remountDeps: ({params}) => params.caseId,
 });
 
 /** Convert a backend case to the frontend Case type with domain-rich evidence */
@@ -67,11 +64,10 @@ function backendToFrontendCase(bc: BackendCase): { caseData: Case; chips: string
       });
     }
 
-    // 4. ML Model Assessment
-    supporting.push({
-      label: `XGBoost ML Classification: ${score}/100 Risk (${riskLevel} severity tier)`,
-      kind: "supporting",
-    });
+    if (bc.ml_risk_score != null) {
+      supporting.push({label: `Model score ${bc.ml_risk_score}/100 · ${bc.ml_risk_band}`, kind:"supporting"});
+    }
+    for (const reason of bc.rule_adjustments || []) supporting.push({label:reason,kind:"supporting"});
 
     // 5. Mitigating / Counter Evidence
     if (t.is_vpn === 0) {
@@ -91,7 +87,7 @@ function backendToFrontendCase(bc: BackendCase): { caseData: Case; chips: string
     chips.push(`Rail: ${t.channel || "IMPS"}`);
     chips.push(`Origin Bal: ₹${(t.old_balance_orig ?? 0).toLocaleString()}`);
     chips.push(`Dest Bal: ₹${(t.new_balance_dest ?? 0).toLocaleString()}`);
-    chips.push(`Engine: XGBoost v2.1`);
+    if (bc.ml_risk_score != null) chips.push("XGBoost");
     chips.push(`Triage: Auto-Flagged`);
   } else {
     supporting.push({ label: `Transaction ID: ${bc.transaction_id}`, kind: "supporting" });
@@ -110,11 +106,10 @@ function backendToFrontendCase(bc: BackendCase): { caseData: Case; chips: string
         riskLevel === "CRITICAL" || riskLevel === "HIGH" || riskLevel === "MEDIUM" || riskLevel === "LOW"
           ? riskLevel
           : "MEDIUM",
-      factors: [
-        { label: "ML Risk Score (XGBoost)", contribution: Math.round(score * 0.6) },
-        { label: "Contextual Topological Signals", contribution: Math.round(score * 0.2) },
-        { label: "Anomaly Score (Isolation Forest)", contribution: Math.round(score * 0.2) },
-      ],
+      factors: (bc.top_factors ?? []).map(f => ({
+        label:f.feature.replaceAll("_"," "),
+        contribution:Number(f.shap_value.toFixed(3)),
+      })),
     },
     evidence: [...supporting, ...counter],
     recommendation:
@@ -148,6 +143,7 @@ function CaseWorkspacePage() {
   } = useQuery({
     queryKey: ["case", caseId],
     queryFn: () => getCase(caseId),
+    refetchOnMount:"always",
     retry: 1,
     staleTime: 10_000,
   });
@@ -178,7 +174,9 @@ function CaseWorkspacePage() {
         }
       );
       queryClient.invalidateQueries({ queryKey: ["case", caseId] });
-      queryClient.invalidateQueries({ queryKey: ["cases"] });
+      for (const key of ["reviews","recentCases","caseGraph","recentAudit","cases","insiderAlerts"]) {
+        queryClient.invalidateQueries({queryKey:[key]});
+      }
       queryClient.invalidateQueries({ queryKey: ["auditLog"] });
     },
   });
@@ -190,7 +188,9 @@ function CaseWorkspacePage() {
     onSuccess: (data) => {
       setDecisionFeedback(data.decision);
       queryClient.invalidateQueries({ queryKey: ["case", caseId] });
-      queryClient.invalidateQueries({ queryKey: ["cases"] });
+      for (const key of ["reviews","recentCases","caseGraph","recentAudit","cases","insiderAlerts"]) {
+        queryClient.invalidateQueries({queryKey:[key]});
+      }
       queryClient.invalidateQueries({ queryKey: ["caseStats"] });
       queryClient.invalidateQueries({ queryKey: ["auditLog"] });
     },
@@ -201,10 +201,7 @@ function CaseWorkspacePage() {
     if (backendCase) {
       return backendToFrontendCase(backendCase);
     }
-    return {
-      caseData: { ...demoCase, id: caseId || demoCase.id },
-      chips: evidenceChips,
-    };
+    return { caseData: null, chips: [] };
   }, [backendCase, caseId]);
 
   // Dynamically compute real graph nodes with topological column or circular layout
@@ -326,7 +323,7 @@ function CaseWorkspacePage() {
       ];
     }
 
-    return graphNodes;
+    return [];
   }, [graphData, backendCase]);
 
   // Dynamically compute real graph edges
@@ -353,8 +350,16 @@ function CaseWorkspacePage() {
       ];
     }
 
-    return graphEdges;
+    return [];
   }, [graphData, backendCase]);
+
+  if (isLoading) return <DashboardLayout title="Case"><p>Loading case…</p></DashboardLayout>;
+  if (isError || !backendCase || !caseData) return (
+    <DashboardLayout title="Case unavailable">
+      <p role="alert">Could not retrieve {caseId}.</p>
+      <button className="mt-3 font-semibold text-violet" onClick={()=>queryClient.invalidateQueries({queryKey:["case",caseId]})}>Try again</button>
+    </DashboardLayout>
+  );
 
   // Build report — ONLY use real report if generated or already saved in DB!
   // NO fake fallback to demoReport for new or live cases!
@@ -391,26 +396,9 @@ function CaseWorkspacePage() {
   const insiderAlerts = graphData?.insider_alerts || [];
   const activityTimeline = graphData?.activity_timeline || [];
 
-  if (isLoading) {
-    return (
-      <DashboardLayout title={`Case Workspace — ${caseId}`}>
-        <div className="flex items-center justify-center gap-3 py-20">
-          <Loader2 className="size-5 animate-spin text-violet" />
-          <span className="text-sm text-muted-foreground">Loading case {caseId} from database...</span>
-        </div>
-      </DashboardLayout>
-    );
-  }
-
   return (
     <DashboardLayout title={`Case Workspace — ${caseId}`}>
-      {/* Backend connection indicator */}
-      {isError && (
-        <div className="mb-4 rounded-xl border border-risk-medium/20 bg-risk-medium/5 px-4 py-2 text-xs text-risk-medium">
-          ⚠ Backend offline — displaying local demo data
-        </div>
-      )}
-
+      {investigateMutation.isError && <p className="mb-3 text-sm text-risk-high" role="alert">Investigation unavailable. Retry when the service is ready.</p>}
       <InvestigationWorkspace
         caseData={caseData}
         backendCase={backendCase}

@@ -29,8 +29,8 @@ def _resolve_db_path() -> str:
     return candidate
 
 
-def seed():
-    conn = sqlite3.connect(_resolve_db_path())
+def seed(path=None):
+    conn = sqlite3.connect(path or _resolve_db_path())
     c = conn.cursor()
 
     now = datetime.now()
@@ -195,7 +195,7 @@ def seed():
             "DEV-STR01", "185.220.101.5", "Bengaluru",
             1, 1, "STRUCTURING", 1, 1,
             "STRUCTURING",
-            "Multiple sub-50,000 INR transfers in under 10 minutes to evade PMLA threshold",
+            "Four transfers to distinct recipients within seven minutes",
             "CRITICAL"
         ))
 
