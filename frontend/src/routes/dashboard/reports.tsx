@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { FileText, Download, CheckCircle2, Eye, Loader2 } from "lucide-react";
@@ -10,9 +11,11 @@ export const Route = createFileRoute("/dashboard/reports")({
 });
 
 function ReportsPage() {
+  const [offset, setOffset] = useState(0);
+  const limit = 25;
   const { data: casesData, isLoading, isError } = useQuery({
-    queryKey: ["cases"],
-    queryFn: () => listCases({ limit: 50 }),
+    queryKey: ["cases", "reports", offset],
+    queryFn: () => listCases({ limit, offset, has_report: true }),
     retry: 1,
     staleTime: 10_000,
   });
@@ -140,6 +143,13 @@ function ReportsPage() {
           </div>
         </div>
 
+        {casesData && (offset > 0 || casesData.total > limit) && (
+          <nav aria-label="Report pages" className="flex items-center justify-end gap-3 text-sm">
+            <Button variant="outline" size="sm" disabled={offset === 0} onClick={() => setOffset(offset - limit)}>Previous</Button>
+            <span>Page {1 + offset / limit}</span>
+            <Button variant="outline" size="sm" disabled={offset + limit >= casesData.total} onClick={() => setOffset(offset + limit)}>Next</Button>
+          </nav>
+        )}
         {!isError && !isLoading && !reports.length && (
           <p className="text-center text-sm text-muted-foreground">Run a case investigation to create a report.</p>
         )}

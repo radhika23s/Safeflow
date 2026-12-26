@@ -291,6 +291,8 @@ export async function login(
 
 /** List cases with optional filters */
 export function listCases(params?: {
+  search?: string;
+  has_report?: boolean;
   status?: string | undefined;
   risk_band?: string | undefined;
   limit?: number | undefined;
@@ -299,6 +301,8 @@ export function listCases(params?: {
   const qs = new URLSearchParams();
   if (params?.status) qs.set("status", params.status);
   if (params?.risk_band) qs.set("risk_band", params.risk_band);
+  if (params?.search) qs.set("search", params.search);
+  if (params?.has_report) qs.set("has_report", "true");
   if (params?.limit) qs.set("limit", String(params.limit));
   if (params?.offset) qs.set("offset", String(params.offset));
   const query = qs.toString();

@@ -647,6 +647,9 @@ export function InvestigationWorkspace({
 
       <section className="rounded-2xl border border-border bg-card p-5 sm:p-6 shadow-xs">
         <h2 className="flex gap-2 items-center text-lg font-semibold"><Gavel className="size-5"/>Case decision</h2>
+        {!pending && backendCase?.analyst_decision === "RETURN" && (
+          <p className="mt-2 text-sm">Returned for review{backendCase.analyst_notes ? ` · ${backendCase.analyst_notes}` : "."}</p>
+        )}
         {pending && <p className="mt-2 text-sm">Requested by {pending.maker_name}{pending.notes ? ` · ${pending.notes}` : ""}</p>}
         {backendCase?.status !== "CLOSED" && role !== "administrator" && (
           pending && role !== "manager" ? <p className="mt-3 text-sm">Awaiting manager review.</p> :
