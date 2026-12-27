@@ -35,6 +35,8 @@ def test_file_review_isolated_and_scoped(api):
     assert cases["total"] == batch["flagged"]
     case = next(r for r in batch["rows"] if r["ref"] == "SF-104")
     assert "Rapid transfers" in case["signals"]
+    assert (case["sender"], case["recipient"], case["channel"]) == ("A-20", "B-23", "IMPS")
+    assert next(r for r in batch["rows"] if r["ref"] == "SF-106")["type"] == "PAYMENT"
     path = "/api/cases/" + case["case_id"]
     assert api.get(path, headers=login(api)).status_code == 404
     leaked = {**login(api), "X-SafeFlow-Workspace": batch["workspace"]}
@@ -144,3 +146,22 @@ def test_readiness_requires_file_model(api, monkeypatch):
     monkeypatch.setattr(app_state, "import_model", None)
     assert api.get("/ready").status_code == 503
     assert send(api, login(api)).status_code == 503
+
+
+def test_full_file_limit_and_wider_review(api):
+    auth = login(api)
+    header = b"Reference,Sender,Recipient,Amount,Timestamp,Type\n"
+    rows = [f"T-{i},A-{i},B-{i},42500,2026-10-12 10:08,TRANSFER\n".encode() for i in range(1001)]
+    assert send(api, auth, header + b"".join(rows), None, "preview").status_code == 422
+    response = send(api, auth, header + b"".join(rows[:1000]), None)
+    assert response.status_code == 201
+    batch = response.json()
+    assert len(batch["rows"]) == 1000
+    assert batch["review_cutoff"] < batch["transfer_cutoff"] < 50
+    row = batch["rows"][0]
+    assert row["signals"] == ["Wider review"] and not row["case_id"]
+    auth["X-SafeFlow-Workspace"] = batch["workspace"]
+    case = ok(api.post("/api/investigate/" + row["ref"], headers=auth))
+    saved = ok(api.get("/api/cases/" + case["case_id"], headers=auth))
+    assert "Wider review" in saved["signals"] and saved["ml_risk_score"] == row["score"]
+    ok(api.delete("/api/imports/current", headers=auth))

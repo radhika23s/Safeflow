@@ -69,6 +69,13 @@ python train_import_model.py path/to/paysim.csv
 
 [Compare four approaches](backend/models/comparison.json) · [File model results](backend/models/import-results.json)
 
-The file model excludes simulation time and upstream fraud flags. A score from 8.2/100 marks a payment for review. A score of 50/100 or a payment, network or employee alert opens a case. Investigators can also open cases manually.
+A score of 50/100 or a payment, network or employee alert opens a case. Investigators can open any payment manually. **Model review** prioritises transfers from 22/100 and other payments from 8.2/100. Select the checkbox to include lower-scoring transfers.
 
-The file model scored 75.8% F1 at the review threshold on 5,688 simulated payments. The same late PaySim period was used for the exploratory comparison. These results cover the model alone. The full workflow still needs independent validation on real transactions.
+The model was checked on 5,688 simulated PaySim payments split into six files, resetting history between uploads. This exploratory check reuses the comparison period. It excludes case rules and employee alerts.
+
+| Model review | False alerts | Missed frauds | Precision | Recall |
+| --- | ---: | ---: | ---: | ---: |
+| Prioritised | 115 | 975 | 84.6% | 39.4% |
+| Wider | 480 | 383 | 71.8% | 76.2% |
+
+These numbers have not been validated on real payments.

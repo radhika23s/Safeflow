@@ -41,10 +41,16 @@ interface Summary {
   flagged: number;
   employee_flags: number;
   review_cutoff: number;
+  transfer_cutoff: number;
   activity_count: number;
   unmatched_events: number;
   rows: {
     ref: string;
+    sender: string;
+    recipient: string;
+    timestamp: string;
+    type: string;
+    channel: string;
     case_id: string | null;
     amount: number;
     score: number;
@@ -64,6 +70,11 @@ const labels: Mapping = {
   employee_id: "Employee ID",
   assigned: "Assigned (yes / no)",
   processed_by: "Processed by",
+  type: "Payment type",
+  currency: "Currency",
+  channel: "Channel",
+  account: "Account ID",
+  action: "Employee action",
 };
 const panel = "rounded-2xl border border-border bg-card p-5 sm:p-6 space-y-4";
 const input =
@@ -292,7 +303,7 @@ function Upload() {
               </label>
               <div className="text-xs leading-5 text-muted-foreground">
                 {kind === "payments"
-                  ? "Reference, sender, recipient, INR amount and time. Use YYYY-MM-DD HH:MM. Default time zone is IST."
+                  ? "Reference, sender, recipient, INR amount and time. Use YYYY-MM-DD HH:MM. Default time zone is IST. Missing types default to TRANSFER."
                   : "Staff ID, account, action, time and assignment. Use VIEW, CHANGE_PHONE, CHANGE_EMAIL, CHANGE_LIMIT or ADD_BENEFICIARY."}
               </div>
               {files[kind] && (
@@ -465,6 +476,7 @@ function Upload() {
 function Results() {
   const navigate = useNavigate();
   const [opening, setOpening] = useState("");
+  const [wide, setWide] = useState(false);
   const { data, isError, refetch } = useQuery({
     queryKey: ["file-review"],
     queryFn: () => apiFetch<Summary>("/api/imports/current"),
@@ -522,13 +534,20 @@ function Results() {
       setError(message(e));
     }
   }
+  const search = query.trim().toLowerCase();
+  const pending = (row: Summary["rows"][number]) =>
+    !row.case_id &&
+    (row.signals.includes("Model review") ||
+      (wide && row.signals.includes("Wider review")));
   const rows = data.rows.filter(
     (row) =>
-      row.ref.toLowerCase().includes(query.trim().toLowerCase()) &&
+      [row.ref, row.sender, row.recipient, row.case_id].some((value) =>
+        value?.toLowerCase().includes(search),
+      ) &&
       (filter === "Employee flags"
         ? row.staff
         : filter === "Model review"
-          ? row.signals.includes("Model review")
+          ? pending(row)
           : filter === "Cases"
             ? row.case_id
             : true),
@@ -609,9 +628,10 @@ function Results() {
         ))}
       </div>
       <p className="text-sm text-muted-foreground leading-6">
-        File model · PaySim XGBoost. Scores from {data.review_cutoff}/100 are
-        marked for review. A score of 50 or a payment, network or staff alert
-        opens a case.
+        Cases open at a model score of 50/100 or when a payment, network or
+        staff rule triggers. Model review prioritises additional transfers from{" "}
+        {data.transfer_cutoff}/100 and other payments from {data.review_cutoff}
+        /100.
       </p>
       {data.unmatched_events > 0 && (
         <p role="status">
@@ -629,26 +649,59 @@ function Results() {
                   size="sm"
                   variant={filter === f ? "default" : "outline"}
                   aria-pressed={filter === f}
-                  onClick={() => setFilter(f)}
+                  onClick={() => {
+                    setFilter(f);
+                    setLimit(30);
+                  }}
                 >
                   {f}
+                  {f === "Model review"
+                    ? " · " + data.rows.filter(pending).length
+                    : ""}
                 </Button>
               ),
             )}
           </div>
           <input
             className={input + " sm:max-w-56"}
-            placeholder="Search reference"
+            type="search"
+            aria-label="Search by reference, case or account"
+            placeholder="Reference, case or account"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setLimit(30);
+            }}
           />
         </div>
+        {filter === "Model review" && (
+          <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
+            <label className="flex items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                checked={wide}
+                onChange={(e) => {
+                  setWide(e.target.checked);
+                  setLimit(30);
+                }}
+              />
+              Include transfers from {data.review_cutoff} to below{" "}
+              {data.transfer_cutoff}/100
+            </label>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Wider review catches more suspicious transfers and can flag many
+              ordinary payments. Payments with a case already appear under
+              Cases.
+            </p>
+          </div>
+        )}
         <div className="overflow-auto">
           <table className="w-full text-left text-sm">
             <thead className="text-xs text-muted-foreground bg-muted/60">
               <tr>
                 {[
-                  "Reference",
+                  "Reference · IST",
+                  "From → To",
                   "Amount",
                   "Model",
                   "Priority",
@@ -667,7 +720,27 @@ function Results() {
                   key={row.ref}
                   className="border-b border-border last:border-b-0"
                 >
-                  <td className="p-3 font-mono text-xs">{row.ref}</td>
+                  <td className="p-3 text-xs">
+                    <span className="font-mono">{row.ref}</span>
+                    <time
+                      dateTime={row.timestamp}
+                      className="block text-muted-foreground whitespace-nowrap mt-1"
+                    >
+                      {new Date(row.timestamp).toLocaleString("en-IN", {
+                        timeZone: "Asia/Kolkata",
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </time>
+                  </td>
+                  <td className="p-3 text-xs">
+                    <div className="font-mono break-all">
+                      {row.sender} → {row.recipient}
+                    </div>
+                    <div className="mt-1 text-muted-foreground">
+                      {row.type} · {row.channel}
+                    </div>
+                  </td>
                   <td className="p-3 tabular-nums">
                     ₹{row.amount.toLocaleString("en-IN")}
                   </td>

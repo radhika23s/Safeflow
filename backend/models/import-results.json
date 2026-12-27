@@ -44,5 +44,68 @@
     "average_precision": 0.8426149931374439,
     "roc_auc": 0.9285898936689103
   },
-  "note": "Exploratory score on the same late PaySim steps used in the comparison."
+  "note": "Exploratory score on the same late PaySim steps used in the comparison.",
+  "transfer_threshold": 0.22,
+  "transfer_selection": "After observing excess reviews in the exploratory evaluation, choose a whole percentage with at most 10% false positives on legitimate validation transfers in independent files. Never raise the threshold above the automatic case cutoff of 0.5.",
+  "isolated_files": {
+    "max_file_rows": 1000,
+    "files": 6,
+    "shared_threshold": {
+      "threshold": 0.08201845735311508,
+      "tn": 3600,
+      "fp": 480,
+      "fn": 383,
+      "tp": 1225,
+      "precision": 0.718475073313783,
+      "recall": 0.7618159203980099,
+      "f1": 0.7395110172049502,
+      "false_positive_rate": 0.11764705882352941,
+      "average_precision": 0.8261178984812965,
+      "roc_auc": 0.9205268083601601
+    },
+    "by_type": {
+      "threshold": {
+        "TRANSFER": 0.22,
+        "other": 0.08201845735311508
+      },
+      "tn": 3965,
+      "fp": 115,
+      "fn": 975,
+      "tp": 633,
+      "precision": 0.8462566844919787,
+      "recall": 0.39365671641791045,
+      "f1": 0.5373514431239389,
+      "false_positive_rate": 0.028186274509803922,
+      "average_precision": 0.8261178984812965,
+      "roc_auc": 0.9205268083601601
+    },
+    "transfers": {
+      "shared_threshold": {
+        "threshold": 0.08201845735311508,
+        "tn": 0,
+        "fp": 400,
+        "fn": 0,
+        "tp": 803,
+        "precision": 0.6674979218620116,
+        "recall": 1.0,
+        "f1": 0.8005982053838484,
+        "false_positive_rate": 1.0,
+        "average_precision": 0.7927383014128487,
+        "roc_auc": 0.6522805105853051
+      },
+      "by_type": {
+        "threshold": 0.22,
+        "tn": 365,
+        "fp": 35,
+        "fn": 592,
+        "tp": 211,
+        "precision": 0.8577235772357723,
+        "recall": 0.2627646326276463,
+        "f1": 0.4022878932316492,
+        "false_positive_rate": 0.0875,
+        "average_precision": 0.7927383014128487,
+        "roc_auc": 0.6522805105853051
+      }
+    }
+  }
 }
