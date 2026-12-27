@@ -4,15 +4,27 @@ Investigate suspicious transfers, trace connected accounts and employee activity
 
 [Open SafeFlow](https://ledger-sigma-gules.vercel.app/sign-in) · [Bank simulator](https://ledger-sigma-gules.vercel.app/bank) · [API docs](https://smarthorizon.onrender.com/docs)
 
-## Try a case
+## Review a payment file
 
-1. Select **Senior Investigator** on the sign-in page and choose **Sign In**.
-2. In **Cases**, open `FC-20260904-STR01` on a fresh database. For a new case, open the **Bank simulator**, run **Auto-Play All 4 Hops** and select **Inspect Graph**.
-3. Choose **Run investigation**. Review the model score, network activity and employee alerts. Add decision notes and select **Send to manager**.
-4. Sign in as **Compliance Manager**. Open **Approvals** → **Review case** and approve the block request or return it for review.
-5. In **Reports**, select **Export** to save the draft as a text file.
+1. Sign in as **Senior Investigator**. Choose **Import payments** → **Try sample files** → **Analyse payments**.
+2. Open `SF-104`. Check the employee's unassigned account view, the beneficiary change and the subsequent transfers. Select **Run investigation** to see the evidence and model factors.
+3. Add notes, choose **Send to manager** and select **Download PDF**. Return to **File review** and select **Invite manager**.
+4. In a separate browser session, sign in as **Compliance Manager**. Enter the single-use code in **File review** within 10 minutes. Open **Review requests** to approve or return the case. The code grants access to the entire import.
+5. Export any reports you need and choose **Delete import** in the investigator session.
 
-The demo uses simulated payments. Approval records a case decision. Reports are drafts for review.
+Use the [payment template](frontend/public/examples/payments.csv) and optional [employee events](frontend/public/examples/activity.csv) or upload a single-sheet XLSX. Check the column mapping and correct any flagged rows. Each file can contain up to 1,000 data rows and 2 MB. Amounts are in INR. Timestamps without an offset use IST.
+
+Use synthetic or anonymised data only. Files go to the API. Reviews stay in memory for up to two hours or until the API restarts, including when PostgreSQL is enabled. Run one API worker. Imported cases use local reports. Approvals record decisions within SafeFlow.
+
+For a simulator case, run **Auto-Play All 4 Hops** in the bank simulator and select **Inspect Graph**.
+
+## Run with Docker
+
+Run `docker compose up --build` and open [SafeFlow locally](http://127.0.0.1:3000/sign-in). Check [API readiness](http://127.0.0.1:8000/ready). SQLite demo data stays in a named volume.
+
+For a separate installation per organisation, set `POSTGRES_PASSWORD` (random alphanumeric), `AUTH_SECRET`, `SAFEFLOW_ADMIN_EMAIL` and `SAFEFLOW_ADMIN_PASSWORD` (12+ characters) in a local, untracked `.env`. Run `docker compose -f compose.yaml -f compose.postgres.yaml up --build`. A fresh database starts with one administrator. Create investigator and manager accounts under **User Directory**. Public simulator and ledger routes are disabled.
+
+To migrate an existing SQLite store, stop writes, back up the database and point `DATABASE_URL` at an empty PostgreSQL database. From the backend environment run `python postgres_store.py path/to/horizon.db` before starting the API. Migration preserves existing users and credentials, including any demo accounts.
 
 ## Run locally
 
@@ -46,4 +58,17 @@ For a hosted instance, set `VITE_API_URL` before building the frontend and confi
 
 Run `python -m pytest -q` in the activated backend environment. In the frontend directory run `npx tsc --noEmit` and `npm run build`.
 
-To evaluate a new model with your own labelled PaySim CSV, run `python train_enhanced_model.py path/to/paysim.csv --output candidate-model` in the backend directory. The new directory contains the classifier and test metrics. The running app keeps its existing model.
+## Reproduce the model checks
+
+From `backend`, run these commands with a labelled PaySim CSV.
+
+```bash
+python benchmark.py path/to/paysim.csv
+python train_import_model.py path/to/paysim.csv
+```
+
+[Compare four approaches](backend/models/comparison.json) · [File model results](backend/models/import-results.json)
+
+The file model excludes simulation time and upstream fraud flags. A score from 8.2/100 marks a payment for review. A score of 50/100 or a payment, network or employee alert opens a case. Investigators can also open cases manually.
+
+The file model scored 75.8% F1 at the review threshold on 5,688 simulated payments. The same late PaySim period was used for the exploratory comparison. These results cover the model alone. The full workflow still needs independent validation on real transactions.

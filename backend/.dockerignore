@@ -1,0 +1,13 @@
+*
+!*.py
+!agents/
+!configs/
+!routers/
+!models/
+!models/import-xgb.json
+!models/import-results.json
+!requirements.txt
+!fraud_model.pkl
+!model_metadata.json
+**/__pycache__
+**/.env*

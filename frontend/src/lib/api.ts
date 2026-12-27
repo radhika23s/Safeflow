@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 /**
  * API Service Layer
  * =================
@@ -14,7 +15,26 @@ export const API_BASE = (import.meta.env["VITE_API_URL"] as string | undefined) 
 
 let _authToken: string | null = null;
 
+const WORKSPACE = "safeflow-review";
+
+export function currentWorkspace() {
+  return typeof window !== "undefined" ? sessionStorage.getItem(WORKSPACE) : null;
+}
+
+const listen = () => () => {};
+export function useWorkspace() {
+  return useSyncExternalStore(listen, currentWorkspace, () => null);
+}
+
+export function switchWorkspace(key: string | null) {
+  if (key) sessionStorage.setItem(WORKSPACE, key);
+  else sessionStorage.removeItem(WORKSPACE);
+  // A full navigation drops every cached query from the previous review.
+  window.location.assign(key ? "/dashboard/import" : "/dashboard");
+}
+
 export function setAuthToken(token: string | null) {
+  sessionStorage.removeItem(WORKSPACE);
   _authToken = token;
   if (token) {
     sessionStorage.setItem("horizon-auth-token", token);
@@ -33,18 +53,22 @@ export function getAuthToken(): string | null {
 
 // ── Generic fetch helper ─────────────────────────────────────────────────────
 
-async function apiFetch<T>(
+export async function apiRequest(
   path: string,
   options?: RequestInit,
-): Promise<T> {
+): Promise<Response> {
   const url = `${API_BASE}${path}`;
   const token = getAuthToken();
 
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(options?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
     ...((options?.headers as Record<string, string>) || {}),
   };
 
+  const workspace = currentWorkspace();
+  if (workspace && !path.startsWith("/api/auth/") && !path.startsWith("/api/users/")) {
+    headers["X-SafeFlow-Workspace"] = workspace;
+  }
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
@@ -65,6 +89,11 @@ async function apiFetch<T>(
     throw new Error(`API ${res.status}: ${body}`);
   }
 
+  return res;
+}
+
+export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await apiRequest(path, options);
   return res.json() as Promise<T>;
 }
 

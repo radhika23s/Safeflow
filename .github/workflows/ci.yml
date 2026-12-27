@@ -10,6 +10,16 @@ permissions:
 
 jobs:
   backend:
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-local
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -27,6 +37,9 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest -q
+      - run: python check_postgres.py
+        env:
+          PG_CHECK_URL: postgresql://postgres:ci-local@127.0.0.1:5432/postgres
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -43,3 +56,27 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm run build
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start SafeFlow
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Check sign-in and run a sample file review
+        run: |
+          curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:3000/sign-in -o /dev/null
+          curl -fsS http://127.0.0.1:3000/examples/payments.csv -o payments.csv
+          curl -fsS http://127.0.0.1:3000/examples/activity.csv -o activity.csv
+          api=http://127.0.0.1:8000
+          curl -fsS "$api/ready"
+          token=$(curl -fsS -H "Content-Type: application/json" \
+            -d '{"email":"marcus.johnson@smarthorizon.ai","password":"demo-password"}' \
+            "$api/api/auth/login" | python -c 'import json,sys;print(json.load(sys.stdin)["access_token"])')
+          curl -fsS -H "Authorization: Bearer $token" -F payments=@payments.csv -F activity=@activity.csv \
+            "$api/api/imports/analyse" | python -c 'import json,sys; data=json.load(sys.stdin); assert len(data["rows"])==6 and data["employee_flags"]==3'
+      - name: Diagnose startup failures
+        if: failure()
+        run: docker compose logs --tail=50
+      - if: always()
+        run: docker compose down -v

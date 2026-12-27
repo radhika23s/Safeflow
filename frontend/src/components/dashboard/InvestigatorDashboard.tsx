@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  FileUp,
   TrendingUp,
   Zap,
 } from "lucide-react";
@@ -12,7 +13,7 @@ import { InsiderSummaryWidget } from "./InsiderSummaryWidget";
 
 import { cn } from "@/lib/utils";
 import type { Case } from "@/types/investigation";
-import { getCaseStats, listCases, getAuditLog } from "@/lib/api";
+import { useWorkspace, getCaseStats, listCases, getAuditLog } from "@/lib/api";
 
 const getStatusBadge = (recommendation: string) => {
   switch (recommendation) {
@@ -133,7 +134,10 @@ export function InvestigatorDashboard({ userRole = "investigator" }: Investigato
 
   return (
     <div className="space-y-6">
-      {/* Top Statistics */}
+      {!useWorkspace() && <Link to="/dashboard/import" className="flex items-center justify-between gap-4 rounded-xl border border-violet/25 bg-violet/5 px-5 py-4 hover:bg-violet/10">
+        <span><strong className="block text-sm">Import payments</strong><span className="text-xs text-muted-foreground">Check a CSV or Excel file, or try six sample payments.</span></span>
+        <FileUp className="size-5 shrink-0 text-violet" />
+      </Link>}
       <section>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard label="Open Cases" value={countByStatus("OPEN")} icon={<Zap className="size-4" />} />

@@ -266,12 +266,15 @@ async def run_investigation(
     stopping_rule = graph_context["traversal_stopping_rule"]
     sender_account = graph_context["primary_sender"]
     receiver_account = graph_context["primary_receiver"]
-    apply_context(score_result, network_risk, txn_dict["amount"])
+    apply_context(score_result, network_risk, txn_dict["amount"], graph_context["insider_alerts"])
 
     # ── 3. reasonAgent (Gemini LLM) with Zero-Knowledge PII Masking ───────────
     masked_txn, masked_graph, reverse_map = mask_for_llm(txn_dict, score_result, graph_context)
     prompt = _build_llm_prompt(masked_txn, score_result, masked_graph)
-    raw_llm_report, ai_generated = await _call_gemini_or_fallback(prompt, masked_txn, score_result, masked_graph)
+    if txn_dict.get("scenario_type") == "FILE_IMPORT":
+        raw_llm_report, ai_generated = _generate_fallback_report(masked_txn, score_result, masked_graph), False
+    else:
+        raw_llm_report, ai_generated = await _call_gemini_or_fallback(prompt, masked_txn, score_result, masked_graph)
     llm_report = rehydrate_llm_report(raw_llm_report, reverse_map)
 
     privacy_audit = {
@@ -425,6 +428,11 @@ async def run_investigation(
                     validator_result["forced_review_level"],
                 ),
             )
+        if not existing_case and txn_dict.get("scenario_type") == "FILE_IMPORT":
+            conn.execute("UPDATE transactions SET case_id=? WHERE transaction_id=?", (case_id, actual_txn_id))
+            evidence_package["signals"] = ["Manual review"]
+            if score_result["model_probability"] >= app_state.import_cutoff:
+                evidence_package["signals"].append("Model review")
         save_scores(conn, case_id, evidence_package)
         persist_insider_alerts(conn, graph_context["insider_alerts"], case_id, commit=False)
         log_audit(

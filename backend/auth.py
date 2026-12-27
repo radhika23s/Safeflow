@@ -131,11 +131,10 @@ def hash_password(password: str) -> str:
 
 
 def authenticate(body: LoginRequest) -> dict:
-    from database import DB_PATH
+    from database import open_store
     from contextlib import closing
     email = body.email.lower().strip()
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        conn.row_factory = sqlite3.Row
+    with closing(open_store()) as conn:
         row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         if not row or row["status"] != "Active":
             raise HTTPException(401, "Invalid email or password")
@@ -155,17 +154,17 @@ def authenticate(body: LoginRequest) -> dict:
             raise HTTPException(401, "Invalid email or password")
     now = int(time.time())
     profile = {key: row[key] for key in ("id", "email", "name", "role")}
-    claims = {**profile, "sub": row["id"], "iat": now, "exp": now + _ttl_seconds}
+    claims = {**profile, "jti": secrets.token_urlsafe(16), "sub": row["id"], "iat": now, "exp": now + _ttl_seconds}
     return {"access_token": _encode(claims), "token_type": "bearer", "expires_in": _ttl_seconds, "user": profile}
 
 
 def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> CurrentUser:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
-    from database import DB_PATH
+    from database import open_store
     from contextlib import closing
     claims = _decode(credentials.credentials)
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+    with closing(open_store()) as conn:
         row = conn.execute("SELECT id,email,name,role FROM users WHERE id=? AND status='Active'", (claims["sub"],)).fetchone()
     if not row:
         raise HTTPException(401, "Account unavailable")

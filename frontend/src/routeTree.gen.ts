@@ -19,6 +19,7 @@ import { Route as DashboardAuditLogsRouteImport } from './routes/dashboard/audit
 import { Route as DashboardComplianceRouteImport } from './routes/dashboard/compliance'
 import { Route as DashboardEscalationsRouteImport } from './routes/dashboard/escalations'
 import { Route as DashboardGraphRouteImport } from './routes/dashboard/graph'
+import { Route as DashboardImportRouteImport } from './routes/dashboard/import'
 import { Route as DashboardInsiderRouteImport } from './routes/dashboard/insider'
 import { Route as DashboardIntegrationsRouteImport } from './routes/dashboard/integrations'
 import { Route as DashboardInvestigationRouteImport } from './routes/dashboard/investigation'
@@ -81,6 +82,11 @@ const DashboardEscalationsRoute = DashboardEscalationsRouteImport.update({
 const DashboardGraphRoute = DashboardGraphRouteImport.update({
   id: '/dashboard/graph',
   path: '/dashboard/graph',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DashboardImportRoute = DashboardImportRouteImport.update({
+  id: '/dashboard/import',
+  path: '/dashboard/import',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardInsiderRoute = DashboardInsiderRouteImport.update({
@@ -159,6 +165,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/compliance': typeof DashboardComplianceRoute
   '/dashboard/escalations': typeof DashboardEscalationsRoute
   '/dashboard/graph': typeof DashboardGraphRoute
+  '/dashboard/import': typeof DashboardImportRoute
   '/dashboard/insider': typeof DashboardInsiderRoute
   '/dashboard/integrations': typeof DashboardIntegrationsRoute
   '/dashboard/investigation': typeof DashboardInvestigationRoute
@@ -184,6 +191,7 @@ export interface FileRoutesByTo {
   '/dashboard/compliance': typeof DashboardComplianceRoute
   '/dashboard/escalations': typeof DashboardEscalationsRoute
   '/dashboard/graph': typeof DashboardGraphRoute
+  '/dashboard/import': typeof DashboardImportRoute
   '/dashboard/insider': typeof DashboardInsiderRoute
   '/dashboard/integrations': typeof DashboardIntegrationsRoute
   '/dashboard/investigation': typeof DashboardInvestigationRoute
@@ -210,6 +218,7 @@ export interface FileRoutesById {
   '/dashboard/compliance': typeof DashboardComplianceRoute
   '/dashboard/escalations': typeof DashboardEscalationsRoute
   '/dashboard/graph': typeof DashboardGraphRoute
+  '/dashboard/import': typeof DashboardImportRoute
   '/dashboard/insider': typeof DashboardInsiderRoute
   '/dashboard/integrations': typeof DashboardIntegrationsRoute
   '/dashboard/investigation': typeof DashboardInvestigationRoute
@@ -237,6 +246,7 @@ export interface FileRouteTypes {
     | '/dashboard/compliance'
     | '/dashboard/escalations'
     | '/dashboard/graph'
+    | '/dashboard/import'
     | '/dashboard/insider'
     | '/dashboard/integrations'
     | '/dashboard/investigation'
@@ -262,6 +272,7 @@ export interface FileRouteTypes {
     | '/dashboard/compliance'
     | '/dashboard/escalations'
     | '/dashboard/graph'
+    | '/dashboard/import'
     | '/dashboard/insider'
     | '/dashboard/integrations'
     | '/dashboard/investigation'
@@ -287,6 +298,7 @@ export interface FileRouteTypes {
     | '/dashboard/compliance'
     | '/dashboard/escalations'
     | '/dashboard/graph'
+    | '/dashboard/import'
     | '/dashboard/insider'
     | '/dashboard/integrations'
     | '/dashboard/investigation'
@@ -313,6 +325,7 @@ export interface RootRouteChildren {
   DashboardComplianceRoute: typeof DashboardComplianceRoute
   DashboardEscalationsRoute: typeof DashboardEscalationsRoute
   DashboardGraphRoute: typeof DashboardGraphRoute
+  DashboardImportRoute: typeof DashboardImportRoute
   DashboardInsiderRoute: typeof DashboardInsiderRoute
   DashboardIntegrationsRoute: typeof DashboardIntegrationsRoute
   DashboardInvestigationRoute: typeof DashboardInvestigationRoute
@@ -399,6 +412,13 @@ declare module '@tanstack/react-router' {
       path: '/dashboard/graph'
       fullPath: '/dashboard/graph'
       preLoaderRoute: typeof DashboardGraphRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/dashboard/import': {
+      id: '/dashboard/import'
+      path: '/dashboard/import'
+      fullPath: '/dashboard/import'
+      preLoaderRoute: typeof DashboardImportRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard/insider': {
@@ -505,6 +525,7 @@ const rootRouteChildren: RootRouteChildren = {
   DashboardComplianceRoute: DashboardComplianceRoute,
   DashboardEscalationsRoute: DashboardEscalationsRoute,
   DashboardGraphRoute: DashboardGraphRoute,
+  DashboardImportRoute: DashboardImportRoute,
   DashboardInsiderRoute: DashboardInsiderRoute,
   DashboardIntegrationsRoute: DashboardIntegrationsRoute,
   DashboardInvestigationRoute: DashboardInvestigationRoute,

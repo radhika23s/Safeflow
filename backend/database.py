@@ -6,12 +6,13 @@ immutable audit-log semantics.
 """
 
 import os
+from fastapi import Request, HTTPException
 import sqlite3
 from datetime import datetime
 
 
 _raw_db = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./horizon.db").replace("sqlite+aiosqlite:///", "").replace("sqlite:///", "")
-if os.path.isabs(_raw_db):
+if _raw_db.startswith(("postgres://", "postgresql://")) or os.path.isabs(_raw_db):
     DB_PATH = _raw_db
 else:
     _backend_dir = os.path.dirname(os.path.abspath(__file__))
@@ -24,14 +25,32 @@ else:
 _CASE_STATUSES = {"OPEN", "MONITORING", "ESCALATED", "CLOSED"}
 
 
-def init_db():
+def is_postgres():
+    return DB_PATH.startswith(("postgres://", "postgresql://"))
+
+
+def open_store():
+    if is_postgres():
+        from postgres_store import Store
+        return Store(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_db(workspace=None):
     """Create all tables with foreign keys enabled. Safe to call multiple times."""
-    conn = sqlite3.connect(DB_PATH)
+    if workspace is None and is_postgres():
+        from postgres_store import initialize
+        return initialize(DB_PATH)
+    conn = workspace if workspace is not None else sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA foreign_keys=ON")
 
     c = conn.cursor()
     from simulator_store import init_store
-    init_store(c)
+    if workspace is None:
+        init_store(c)
 
     # ── Customers ─────────────────────────────────────────────────────────────
     c.execute("""
@@ -241,7 +260,7 @@ def init_db():
         ("usr-priya", "Priya Patel", "priya.patel@smarthorizon.ai", default_pwd_hash, "investigator", "Active", now_iso),
     ]
 
-    for u in default_users:
+    for u in default_users if workspace is None else []:
         if c.execute("SELECT 1 FROM users WHERE id=?", (u[0],)).fetchone():
             continue
         u = (*u[:3], hash_password(os.getenv("DEMO_PASSWORD") or "demo-password"), *u[4:])
@@ -279,7 +298,12 @@ def init_db():
     except Exception:
         pass  # Column already exists
 
+    if "assigned" not in {row[1] for row in c.execute("PRAGMA table_info(employee_activity_log)")}:
+        c.execute("ALTER TABLE employee_activity_log ADD COLUMN assigned INTEGER")
+    c.execute("CREATE INDEX IF NOT EXISTS event_account ON employee_activity_log(entity_ref,timestamp)")
     seed_regulations(conn)
+    if workspace is not None:
+        return
 
     # Seed baseline bank employees + access rights if empty
     emp_count = c.execute("SELECT count(*) FROM employees").fetchone()[0]
@@ -351,11 +375,16 @@ def seed_regulations(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def get_db():
-    """Yield a SQLite connection with foreign keys enabled. Use as FastAPI dependency."""
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
+def get_db(request: Request):
+    """Route only explicitly scoped case requests to isolated file storage."""
+    if "x-safeflow-workspace" in request.headers:
+        import workspaces
+        if not request.url.path.startswith(("/api/cases/", "/api/score/", "/api/graph/",
+                                           "/api/investigate/", "/api/reports/", "/api/audit/", "/api/insider/")):
+            raise HTTPException(403, "This operation is unavailable in file review.")
+        conn = workspaces.connection(request)
+    else:
+        conn = open_store()
     try:
         yield conn
     finally:

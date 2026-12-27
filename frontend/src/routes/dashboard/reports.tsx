@@ -1,3 +1,4 @@
+import { CasePDF } from "@/components/investigation/CasePDF";
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -125,6 +126,7 @@ function ReportsPage() {
                             View
                           </Link>
                         </Button>
+                        <CasePDF id={report.caseId} />
                         <Button
                           onClick={() => downloadReport(report)}
                           size="sm"

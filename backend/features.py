@@ -29,6 +29,8 @@ FEATURE_COLS = [
     "type_TRANSFER",
 ]
 
+IMPORT_FEATURES = [c for c in FEATURE_COLS if c not in {"step", "isFlaggedFraud", "hour", "is_night"}]
+
 SUPPORTED_TYPES = ["CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER"]
 
 # Kept for backward compatibility with existing imports
@@ -59,7 +61,7 @@ def account_history(conn, sender, receiver, timestamp, transaction_id=""):
         count = degree = 1
         if account and account != "UNKNOWN" and conn is not None:
             row = conn.execute(f"""
-                SELECT COUNT(*), COUNT(DISTINCT {peer}), MAX({peer} = ?)
+                SELECT COUNT(*) AS transfers, COUNT(DISTINCT {peer}) AS peers, MAX(CASE WHEN {peer} = ? THEN 1 ELSE 0 END) AS known
                 FROM transactions WHERE {side} = ? AND transaction_id != ?
                 AND (julianday(timestamp) < julianday(?) OR
                      (julianday(timestamp) = julianday(?) AND transaction_id < ?))

@@ -15,15 +15,12 @@ from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel
 
-from database import get_db, log_audit, init_db
+from database import get_db, log_audit
 from auth import CurrentUser, current_user, require_roles, require_permissions, has_permission
 from regulatory import REGULATORY_CLAUSES, extract_cited_clauses
 from state import app_state
 
 router = APIRouter(dependencies=[Depends(current_user)])
-
-# Initialize tables on import
-init_db()
 
 _VALID_STATUSES = {"OPEN", "MONITORING", "ESCALATED", "CLOSED"}
 

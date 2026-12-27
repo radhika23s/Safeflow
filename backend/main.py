@@ -14,7 +14,9 @@ load_dotenv()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from database import init_db
+from database import init_db, is_postgres, open_store
+from contextlib import closing
+from fastapi import HTTPException
 from auth import LoginRequest, authenticate
 
 # Ensure database tables exist
@@ -42,12 +44,35 @@ if os.path.exists(META_PATH):
     except Exception as e:
         print(f"[STARTUP ERROR] Metadata loading failed: {e}")
 
+# Payment files do not carry the simulator's time-step or fraud flags.
+def load_file_model():
+    from pathlib import Path
+    from xgboost import XGBClassifier
+    from features import IMPORT_FEATURES
+    path = Path(__file__).resolve().parent / "models"
+    try:
+        model = XGBClassifier(n_jobs=2)
+        model.load_model(path / "import-xgb.json")
+        metadata = json.loads((path / "import-results.json").read_text())
+        if model.get_booster().feature_names != IMPORT_FEATURES:
+            raise ValueError("Feature mismatch")
+        app_state.import_cutoff = float(metadata["review_threshold"])
+        app_state.import_model = model
+    except Exception:
+        print("[SafeFlow] File review model unavailable.")
+
+
+load_file_model()
+
 # FastAPI App
 app = FastAPI(
     title="SafeFlow - Financial Crime Investigation API",
     description="Transaction and employee activity review.",
     version="2.0.0",
 )
+
+from routers import imports
+app.add_middleware(imports.UploadLimit)
 
 # CORS — explicitly allow all local frontend ports
 cors_origins = [
@@ -81,6 +106,7 @@ from routers import ingest, simulator, insider
 def login(body: LoginRequest):
     return authenticate(body)
 
+app.include_router(imports.router, prefix="/api/imports", tags=["File review"])
 app.include_router(cases.router, prefix="/api/cases", tags=["Cases"])
 app.include_router(score.router, prefix="/api/score", tags=["Score Agent"])
 app.include_router(graph.router, prefix="/api/graph", tags=["Graph Agent"])
@@ -88,8 +114,9 @@ app.include_router(investigate.router, prefix="/api/investigate", tags=["Investi
 app.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
 app.include_router(audit.router, prefix="/api/audit", tags=["Audit"])
 app.include_router(users.router, prefix="/api/users", tags=["Users"])
-app.include_router(ingest.router, prefix="/api", tags=["Ledger Ingest"])
-app.include_router(simulator.router, prefix="/api/simulator", tags=["Banking Simulator"])
+if not is_postgres():
+    app.include_router(ingest.router, prefix="/api", tags=["Ledger Ingest"])
+    app.include_router(simulator.router, prefix="/api/simulator", tags=["Banking Simulator"])
 app.include_router(insider.router, prefix="/api/insider", tags=["Insider Risk"])
 
 @app.get("/")
@@ -101,6 +128,19 @@ def root():
         "insider_risk_enabled": True,
         "version": "2.1.0",
     }
+
+@app.get("/ready")
+def ready():
+    """Check required local dependencies without calling optional external services."""
+    if app_state.model is None or app_state.import_model is None:
+        raise HTTPException(503, "A required model is unavailable.")
+    try:
+        with closing(open_store()) as conn:
+            conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+    except Exception as exc:
+        raise HTTPException(503, "Database unavailable.") from exc
+    return {"status": "ready"}
+
 
 @app.get("/health")
 def health():

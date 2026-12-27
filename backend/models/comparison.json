@@ -1,0 +1,93 @@
+{
+  "split": {
+    "train": {
+      "rows": 118490,
+      "positives": 5639,
+      "first_step": 1,
+      "last_step": 520
+    },
+    "validation": {
+      "rows": 3822,
+      "positives": 753,
+      "first_step": 521,
+      "last_step": 594
+    },
+    "test": {
+      "rows": 5688,
+      "positives": 1608,
+      "first_step": 595,
+      "last_step": 743
+    }
+  },
+  "features": [
+    "step",
+    "amount",
+    "isFlaggedFraud",
+    "hour",
+    "is_night",
+    "orig_txn_count",
+    "dest_txn_count",
+    "orig_counterparty_degree",
+    "dest_counterparty_degree",
+    "type_CASH_IN",
+    "type_CASH_OUT",
+    "type_DEBIT",
+    "type_PAYMENT",
+    "type_TRANSFER"
+  ],
+  "threshold_selection": "Maximum validation F1 for each model. Fixed rule at 200000.",
+  "test": {
+    "xgboost": {
+      "threshold": 0.9615205526351929,
+      "tn": 3899,
+      "fp": 181,
+      "fn": 564,
+      "tp": 1044,
+      "precision": 0.8522448979591837,
+      "recall": 0.6492537313432836,
+      "f1": 0.737027885633604,
+      "false_positive_rate": 0.04436274509803922,
+      "average_precision": 0.8681479088340021,
+      "roc_auc": 0.9360843606721295
+    },
+    "random_forest": {
+      "threshold": 0.78014983812454,
+      "tn": 3858,
+      "fp": 222,
+      "fn": 455,
+      "tp": 1153,
+      "precision": 0.8385454545454546,
+      "recall": 0.7170398009950248,
+      "f1": 0.7730472678511565,
+      "false_positive_rate": 0.054411764705882354,
+      "average_precision": 0.880918001987268,
+      "roc_auc": 0.9442626024290314
+    },
+    "isolation_forest": {
+      "threshold": 0.5119213234319386,
+      "tn": 3048,
+      "fp": 1032,
+      "fn": 526,
+      "tp": 1082,
+      "precision": 0.5118259224219489,
+      "recall": 0.6728855721393034,
+      "f1": 0.5814078452444922,
+      "false_positive_rate": 0.2529411764705882,
+      "average_precision": 0.5752138268421289,
+      "roc_auc": 0.7601444371280851
+    },
+    "amount_200000": {
+      "threshold": 0.5,
+      "tn": 3013,
+      "fp": 1067,
+      "fn": 526,
+      "tp": 1082,
+      "precision": 0.5034899953466728,
+      "recall": 0.6728855721393034,
+      "f1": 0.5759914825658771,
+      "false_positive_rate": 0.26151960784313727,
+      "average_precision": 0.43126654036444545,
+      "roc_auc": 0.7056829821480831
+    }
+  }
+}

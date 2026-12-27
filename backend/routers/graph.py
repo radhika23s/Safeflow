@@ -382,9 +382,13 @@ def build_case_graph(conn, txn_dict, case_id, depth=2, *, save_alerts=False):
         placeholders = ",".join("?" for _ in current_frontier)
         # Check both sender and receiver matches
         query_params = list(current_frontier) + list(current_frontier)
+        time_filter = ""
+        if txn_dict.get("scenario_type") == "FILE_IMPORT":
+            time_filter = " AND (timestamp < ? OR (timestamp = ? AND transaction_id <= ?))"
+            query_params += [txn_dict["timestamp"], txn_dict["timestamp"], txn_dict["transaction_id"]]
         hop_rows = conn.execute(
             f"""SELECT * FROM transactions
-               WHERE sender_account IN ({placeholders}) OR receiver_account IN ({placeholders})
+               WHERE (sender_account IN ({placeholders}) OR receiver_account IN ({placeholders})){time_filter}
                ORDER BY timestamp DESC, transaction_id DESC LIMIT 100""",
             query_params,
         ).fetchall()
@@ -474,6 +478,12 @@ def build_case_graph(conn, txn_dict, case_id, depth=2, *, save_alerts=False):
     insider_alerts = detect_insider_patterns(
         conn, collected_txns, G, primary_sender, primary_receiver, patterns=patterns
     )
+    if txn_dict.get("scenario_type") == "FILE_IMPORT":
+        from file_risk import access_sequence
+        events = conn.execute("""SELECT * FROM employee_activity_log
+                                  WHERE entity_ref=? AND timestamp < ? ORDER BY timestamp,event_id""",
+                              (primary_sender, txn_dict["timestamp"]))
+        insider_alerts.extend(access_sequence(txn_dict, map(dict, events)))
     if insider_alerts:
         if save_alerts and depth == 2:
             persist_insider_alerts(conn, insider_alerts, case_id=clean_id, only_new=True)
