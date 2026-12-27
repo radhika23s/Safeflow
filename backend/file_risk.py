@@ -97,8 +97,8 @@ def evaluate_rows(rows, events):
             signals.append("Unassigned access and change")
         if score["ml_risk_band"] in {"HIGH", "CRITICAL"}:
             signals.append("High model score")
-        elif p >= app_state.import_cutoff:
-            signals.append("Model review")
+        elif signal := app_state.review_signal(float(p), tx["type"]):
+            signals.append(signal)
         network = "CRITICAL" if "Rapid transfers" in signals else (
             "HIGH" if "Return flow within one hour" in signals else "LOW")
         apply_context(score, network, tx["amount"], alerts)
@@ -138,6 +138,8 @@ def populate(db, rows, events, user):
             db.execute("""INSERT INTO audit_log(case_id,action,actor,details,timestamp)
                 VALUES(?,'IMPORT_CASE_CREATED',?,?,?)""", (case_id, user.email, tx["transaction_id"], stamp))
         results.append(dict(ref=tx["transaction_id"], amount=tx["amount"], case_id=case_id,
+                            sender=tx["sender_account"], recipient=tx["receiver_account"],
+                            type=tx["type"], timestamp=tx["timestamp"], channel=tx["channel"],
                             score=score["ml_risk_score"], priority=score["risk_score"],
                             signals=score["signals"], staff=bool(alerts)))
     db.commit()
@@ -146,5 +148,6 @@ def populate(db, rows, events, user):
         "flagged": sum(bool(r["case_id"]) for r in results),
         "employee_flags": sum(r["staff"] for r in results),
         "activity_count": len(events), "review_cutoff": round(app_state.import_cutoff * 100, 2),
+        "transfer_cutoff": round(app_state.transfer_cutoff * 100, 2),
         "unmatched_events": sum(e["entity_ref"] not in accounts for e in events),
     }

@@ -32,7 +32,6 @@ except ImportError:
     genai_types = None
 
 from database import get_db, log_audit
-from state import app_state
 from auth import current_user, CurrentUser
 from routers.score import score_stored, apply_context, save_scores
 from routers.graph import build_case_graph
@@ -431,8 +430,8 @@ async def run_investigation(
         if not existing_case and txn_dict.get("scenario_type") == "FILE_IMPORT":
             conn.execute("UPDATE transactions SET case_id=? WHERE transaction_id=?", (case_id, actual_txn_id))
             evidence_package["signals"] = ["Manual review"]
-            if score_result["model_probability"] >= app_state.import_cutoff:
-                evidence_package["signals"].append("Model review")
+            if score_result.get("review_signal"):
+                evidence_package["signals"].append(score_result["review_signal"])
         save_scores(conn, case_id, evidence_package)
         persist_insider_alerts(conn, graph_context["insider_alerts"], case_id, commit=False)
         log_audit(

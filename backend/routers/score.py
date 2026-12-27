@@ -169,6 +169,8 @@ def score_transaction(transaction: dict, conn=None) -> dict:
     explainer = shap.TreeExplainer(model)
     shap_vals = explainer.shap_values(X)[0]
     result = score_details(model_probability, shap_vals, metadata, proba, rule_adjustments, X.columns)
+    if imported:
+        result["review_signal"] = app_state.review_signal(model_probability, txn["type"])
     result["counterfactual"] = generate_counterfactual(X, model, model_probability, _band_from_proba)
     return result
 

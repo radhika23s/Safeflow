@@ -57,6 +57,7 @@ def load_file_model():
         if model.get_booster().feature_names != IMPORT_FEATURES:
             raise ValueError("Feature mismatch")
         app_state.import_cutoff = float(metadata["review_threshold"])
+        app_state.transfer_cutoff = float(metadata["transfer_threshold"])
         app_state.import_model = model
     except Exception:
         print("[SafeFlow] File review model unavailable.")
