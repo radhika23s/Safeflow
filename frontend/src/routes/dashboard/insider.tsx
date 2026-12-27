@@ -40,6 +40,7 @@ const PATTERN_LABELS: Record<string, string> = {
   INSIDER_TERMINAL_BENEFICIARY: "Terminal Beneficiary (Employee-Linked)",
   INSIDER_STRUCTURING: "Insider-Assisted Structuring",
   INSIDER_CIRCULAR_INVOLVEMENT: "Circular Flow via Employee Account",
+  ACCESS_CHANGE_TRANSFER: "Unassigned access → change → transfer",
   INSIDER_PROFILE_MISMATCH: "Profile / Entitlement Mismatch",
 };
 

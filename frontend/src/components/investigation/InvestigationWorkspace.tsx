@@ -1,3 +1,4 @@
+import { CasePDF } from "@/components/investigation/CasePDF";
 import { useState, useMemo } from "react";
 import {
   Check,
@@ -200,8 +201,8 @@ export function InvestigationWorkspace({
             <p className="mt-1 text-sm text-muted-foreground">{caseData.alert}</p>
           </div>
 
-          {/* Action button & metadata */}
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <CasePDF id={caseData.id} />
             {onRunInvestigation && (
               <Button
                 onClick={onRunInvestigation}

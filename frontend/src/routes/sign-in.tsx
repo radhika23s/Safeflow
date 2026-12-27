@@ -148,7 +148,7 @@ function SignInPage() {
                 </p>
               </div>
 
-              {/* Demo Account Quick-Fill Buttons */}
+              {import.meta.env["VITE_DEMO"] !== "false" && (
               <div className="mt-6 rounded-2xl border border-border/80 bg-muted/30 p-3.5">
                 <p className="text-[11px] font-medium tracking-wide uppercase text-muted-foreground">
                   Quick Demo Access
@@ -167,6 +167,8 @@ function SignInPage() {
                   ))}
                 </div>
               </div>
+
+              )}
 
               {generalError && (
                 <div className="mt-5 flex items-start gap-2 rounded-xl border border-risk-high/30 bg-risk-high/10 p-3 text-xs text-risk-high">

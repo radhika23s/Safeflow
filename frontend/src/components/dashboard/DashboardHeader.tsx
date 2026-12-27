@@ -49,14 +49,14 @@ export function DashboardHeader({
   const displayUserName = userNameProp || user.name;
   const subtitle =
     subtitleByTitle[displayTitle] ||
-    "Operational workspace for financial crime investigation and oversight.";
+    "Review transfers, accounts and case activity.";
 
   const badge = roleBadgeConfig[activeRole] || roleBadgeConfig.investigator;
   const BadgeIcon = badge.icon;
 
   const handleLogout = () => {
     logout();
-    navigate({ to: "/sign-in" });
+    window.location.assign("/sign-in");
   };
 
   return (

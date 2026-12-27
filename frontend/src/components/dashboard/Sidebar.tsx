@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate, useLocation } from "@tanstack/react-router";
 import {
   Briefcase,
+  FileUp,
   Microscope,
   AlertTriangle,
   Network,
@@ -28,6 +29,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Mono } from "@/components/landing/shared";
 import { useRole, type RoleId } from "@/context/RoleContext";
+import { useWorkspace } from "@/lib/api";
 import { Logo } from "@/components/Logo";
 
 interface NavItem {
@@ -40,6 +42,7 @@ interface NavItem {
 const roleNavMap: Record<RoleId, NavItem[]> = {
   investigator: [
     { id: "dashboard", label: "Dashboard", icon: <Briefcase className="size-4" />, href: "/dashboard" },
+    { id: "import", label: "Import payments", icon: <FileUp className="size-4" />, href: "/dashboard/import" },
     { id: "cases", label: "Cases", icon: <Briefcase className="size-4" />, href: "/dashboard/cases" },
     { id: "insider", label: "Insider Risk", icon: <UserCog className="size-4" />, href: "/dashboard/insider" },
     { id: "reports", label: "Reports", icon: <FileText className="size-4" />, href: "/dashboard/reports" },
@@ -48,6 +51,7 @@ const roleNavMap: Record<RoleId, NavItem[]> = {
   ],
   manager: [
     { id: "dashboard", label: "Dashboard", icon: <Briefcase className="size-4" />, href: "/dashboard" },
+    { id: "import", label: "File review", icon: <FileUp className="size-4" />, href: "/dashboard/import" },
     { id: "cases", label: "Cases", icon: <Briefcase className="size-4" />, href: "/dashboard/cases" },
     { id: "insider", label: "Insider Risk", icon: <UserCog className="size-4" />, href: "/dashboard/insider" },
     { id: "reports", label: "Reports", icon: <FileText className="size-4" />, href: "/dashboard/reports" },
@@ -79,12 +83,16 @@ export interface SidebarProps {
 
 export function Sidebar({ open = true, onOpenChange, userRole: userRoleProp }: SidebarProps) {
   const [isOpen, setIsOpen] = useState(open);
+  useEffect(() => { if (window.innerWidth < 1024) setIsOpen(false); }, []);
+  const workspace = useWorkspace();
   const navigate = useNavigate();
   const location = useLocation();
   const { role: contextRole, clearRole } = useRole();
 
   const activeRole = userRoleProp || contextRole || "investigator";
-  const mainNav = roleNavMap[activeRole] || roleNavMap.investigator;
+  const mainNav = (roleNavMap[activeRole] || roleNavMap.investigator)
+    .filter(item => item.id !== "bank" || import.meta.env["VITE_DEMO"] !== "false")
+    .filter(item => !workspace || !["bank", "users"].includes(item.id));
 
   const handleOpenChange = (newOpen: boolean) => {
     setIsOpen(newOpen);
@@ -94,7 +102,7 @@ export function Sidebar({ open = true, onOpenChange, userRole: userRoleProp }: S
   const handleNavClick = (href: string, id: string) => {
     if (id === "signout") {
       clearRole();
-      navigate({ to: href });
+      window.location.assign(href);
     } else {
       navigate({ to: href });
     }

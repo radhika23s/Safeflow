@@ -1,0 +1,48 @@
+{
+  "model": "import-xgb-v1",
+  "features": [
+    "amount",
+    "orig_txn_count",
+    "dest_txn_count",
+    "orig_counterparty_degree",
+    "dest_counterparty_degree",
+    "type_CASH_IN",
+    "type_CASH_OUT",
+    "type_DEBIT",
+    "type_PAYMENT",
+    "type_TRANSFER"
+  ],
+  "train_rows": 118490,
+  "validation_rows": 3822,
+  "review_threshold": 0.08201845735311508,
+  "threshold_selection": "Maximum validation F1. Test steps excluded from selection.",
+  "fixed_threshold_comparison": {
+    "threshold": 0.5,
+    "tn": 4079,
+    "fp": 1,
+    "fn": 1296,
+    "tp": 312,
+    "precision": 0.9968051118210862,
+    "recall": 0.19402985074626866,
+    "f1": 0.3248308172826653,
+    "false_positive_rate": 0.00024509803921568627,
+    "average_precision": 0.8426149931374439,
+    "roc_auc": 0.9285898936689103
+  },
+  "test_rows": 5688,
+  "first_test_step": 595,
+  "test": {
+    "threshold": 0.08201845735311508,
+    "tn": 3691,
+    "fp": 389,
+    "fn": 388,
+    "tp": 1220,
+    "precision": 0.7582349285270354,
+    "recall": 0.7587064676616916,
+    "f1": 0.7584706248057196,
+    "false_positive_rate": 0.09534313725490196,
+    "average_precision": 0.8426149931374439,
+    "roc_auc": 0.9285898936689103
+  },
+  "note": "Exploratory score on the same late PaySim steps used in the comparison."
+}

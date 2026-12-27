@@ -12,6 +12,8 @@ Usage:
 class AppState:
     model = None
     metadata = None
+    import_model = None
+    import_cutoff = None
 
 
 app_state = AppState()

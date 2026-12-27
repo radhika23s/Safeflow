@@ -19,7 +19,7 @@ from typing import Optional
 
 
 from auth import current_user, CurrentUser
-from features import FEATURE_COLS, TYPE_MAP, engineer_features, account_history
+from features import IMPORT_FEATURES, FEATURE_COLS, TYPE_MAP, engineer_features, account_history
 from state import app_state
 from counterfactual import generate_counterfactual
 
@@ -132,10 +132,10 @@ def score_transaction(transaction: dict, conn=None) -> dict:
     This is the SINGLE scoring function used by both /score/analyze and /investigate.
     All severity overrides happen here — never duplicated elsewhere.
     """
-    if app_state.model is None:
-        raise HTTPException(503, "Fraud model not loaded. Run train_enhanced_model.py first.")
-
-    model = app_state.model
+    imported = transaction.get("scenario_type") == "FILE_IMPORT"
+    model = app_state.import_model if imported else app_state.model
+    if model is None:
+        raise HTTPException(503, "Scoring model unavailable.")
     metadata = app_state.metadata or {}
 
     txn = _validate_transaction_input(transaction.copy())
@@ -148,6 +148,8 @@ def score_transaction(transaction: dict, conn=None) -> dict:
 
     try:
         X = _engineer(txn)
+        if imported:
+            X = X[IMPORT_FEATURES]
     except (TypeError, ValueError) as e:
         raise HTTPException(422, f"Feature engineering failed: {str(e)}") from e
 
@@ -161,16 +163,21 @@ def score_transaction(transaction: dict, conn=None) -> dict:
     if override_label:
         rule_adjustments.append(override_label)
 
-    # 3. Compute band and action from (possibly overridden) probability
-    band = _band_from_proba(proba)
-    action = _action_from_band(band)
-
-    # 4. SHAP explanation is always from the raw model (pre-override)
+    # 3. SHAP explanation is always from the raw model (pre-override)
     #    This ensures the explanation reflects what the model actually learned,
     #    while the override is clearly flagged in rule_adjustments.
     explainer = shap.TreeExplainer(model)
     shap_vals = explainer.shap_values(X)[0]
-    shap_dict = {f: round(float(v), 4) for f, v in zip(FEATURE_COLS, shap_vals)}
+    result = score_details(model_probability, shap_vals, metadata, proba, rule_adjustments, X.columns)
+    result["counterfactual"] = generate_counterfactual(X, model, model_probability, _band_from_proba)
+    return result
+
+
+def score_details(model_probability, shap_values, metadata, proba=None, rule_adjustments=None, columns=FEATURE_COLS):
+    proba = model_probability if proba is None else proba
+    band = _band_from_proba(proba)
+    action = _action_from_band(band)
+    shap_dict = {f: round(float(v), 4) for f, v in zip(columns, shap_values, strict=True)}
 
     feat_desc = metadata.get("feature_descriptions", {})
     top_factors = sorted(shap_dict.items(), key=lambda x: abs(x[1]), reverse=True)[:5]
@@ -184,8 +191,6 @@ def score_transaction(transaction: dict, conn=None) -> dict:
         for k, v in top_factors
     ]
 
-    counterfactual = generate_counterfactual(X, model, model_probability, _band_from_proba)
-
     return {
         "ml_risk_score": round(model_probability * 100, 1),
         "ml_risk_band": _band_from_proba(model_probability),
@@ -196,8 +201,8 @@ def score_transaction(transaction: dict, conn=None) -> dict:
         "recommended_action": action,
         "top_factors": factors_out,
         "shap_values": shap_dict,
-        "rule_adjustments": rule_adjustments,
-        "counterfactual": counterfactual,
+        "rule_adjustments": rule_adjustments or [],
+        "counterfactual": None,
     }
 
 
@@ -213,9 +218,11 @@ def score_stored(txn, conn):
     }, conn)
 
 
-def apply_context(result, network, amount):
+def apply_context(result, network, amount, alerts=()):
     """Use explicit review rules. Never overwrite the model output."""
     scores = [(75.0, "High-value payment")] if amount >= 200000 else []
+    if any(a["pattern_type"] == "ACCESS_CHANGE_TRANSFER" for a in alerts):
+        scores.append((85.0, "Unassigned access and change before transfer"))
     if network in ("HIGH", "CRITICAL"):
         scores.append((90.0 if network == "CRITICAL" else 75.0, f"{network} network"))
     for floor, reason in scores:
@@ -229,9 +236,16 @@ def apply_context(result, network, amount):
 
 
 def save_scores(conn, case_id, result):
-    keys = ("ml_risk_score", "ml_risk_band", "model_probability", "rule_adjustments",
+    keys = ("signals", "ml_risk_score", "ml_risk_band", "model_probability", "rule_adjustments",
             "top_factors", "shap_values", "counterfactual", "reasoning_source")
     payload = {k: result[k] for k in keys if k in result}
+    # A fresh investigation updates the model and report, not the original import triggers.
+    if "signals" not in payload:
+        previous = conn.execute("SELECT payload FROM case_scoring WHERE case_id=?", (case_id,)).fetchone()
+        if previous:
+            prior = json.loads(previous[0])
+            if "signals" in prior:
+                payload["signals"] = prior["signals"]
     conn.execute("""INSERT INTO case_scoring(case_id, payload) VALUES (?,?)
                     ON CONFLICT(case_id) DO UPDATE SET payload=excluded.payload""",
                  (case_id, json.dumps(payload)))
@@ -241,6 +255,7 @@ def save_scores(conn, case_id, result):
 def analyze_transaction(txn: TransactionInput, _: CurrentUser = Depends(current_user), conn=Depends(get_db)):
     record = txn.model_dump(mode="json")
     stored = conn.execute("SELECT * FROM transactions WHERE transaction_id=?", (txn.transaction_id,)).fetchone()
+    record["scenario_type"] = stored["scenario_type"] if stored else None
     if stored:
         for field, column in (("nameOrig","sender_account"), ("nameDest","receiver_account"),
                               ("timestamp","timestamp"), ("step","step"), ("type","type")):
@@ -249,6 +264,6 @@ def analyze_transaction(txn: TransactionInput, _: CurrentUser = Depends(current_
     result = score_transaction(record, conn)
     return ScoreResponse(
         transaction_id=txn.transaction_id,
-        model_version="paysim-14feat-v1.0",
+        model_version="import-xgb-v1" if record["scenario_type"] == "FILE_IMPORT" else "paysim-14feat-v1.0",
         **result,
     )

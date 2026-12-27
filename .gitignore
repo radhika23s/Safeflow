@@ -156,4 +156,12 @@ SAFE_FLOW_34HR_IMPLEMENTATION_PLAN.md
 # Ledger
 ledger/node_modules/
 ledger/.env
-ledger/README.md
+ledger/README.md
+
+# Keep local source data and training outputs private
+private_inputs/
+backend/benchmark-output/
+backend/file-candidate/
+backend/candidate-model/
+*.db-shm
+*.db-wal

@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: safeflow
+      POSTGRES_DB: safeflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a random alphanumeric database password}
+    volumes:
+      - organisation:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U safeflow -d safeflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  api:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://safeflow:${POSTGRES_PASSWORD}@postgres:5432/safeflow
+      SAFEFLOW_ADMIN_EMAIL: ${SAFEFLOW_ADMIN_EMAIL:?Set the initial administrator email}
+      SAFEFLOW_ADMIN_PASSWORD: ${SAFEFLOW_ADMIN_PASSWORD:?Set the initial administrator password}
+      AUTH_SECRET: ${AUTH_SECRET:?Set an independent signing secret}
+  web:
+    build:
+      args:
+        VITE_DEMO: "false"
+volumes:
+  organisation:

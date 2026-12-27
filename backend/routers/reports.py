@@ -160,3 +160,18 @@ async def get_full_report(
         "status": case_dict.get("status"),
         "generated_at": case_dict.get("updated_at"),
     }
+
+
+@router.get("/{case_id}/pdf")
+def download_pdf(case_id: str, conn=Depends(get_db)):
+    from case_pdf import render_case
+    from fastapi.responses import Response
+    import re
+
+    case = conn.execute("SELECT * FROM cases WHERE case_id=?", (case_id,)).fetchone()
+    if not case:
+        raise HTTPException(404, "Case not found.")
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", case_id)
+    return Response(render_case(conn, case), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="SafeFlow-{safe}.pdf"',
+                             "Cache-Control": "private, no-store"})
